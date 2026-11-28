@@ -5149,18 +5149,14 @@ fn session_state_is_predecessor(
     older_digest: &str,
     newer: &SessionState,
 ) -> bool {
-    if newer.state_revision != older.state_revision.saturating_add(1)
-        || newer.previous_state_digest.as_deref() != Some(older_digest)
-        || older.protocol != newer.protocol
-        || older.session_id != newer.session_id
-        || older.mode != newer.mode
-        || older.scope != newer.scope
-        || older.host != newer.host
-        || older.remote_directory != newer.remote_directory
-    {
-        return false;
-    }
-    true
+    newer.state_revision == older.state_revision.saturating_add(1)
+        && newer.previous_state_digest.as_deref() == Some(older_digest)
+        && older.protocol == newer.protocol
+        && older.session_id == newer.session_id
+        && older.mode == newer.mode
+        && older.scope == newer.scope
+        && older.host == newer.host
+        && older.remote_directory == newer.remote_directory
 }
 
 fn write_state_all(stores: &[StorePath], state: &mut SessionState) -> Result<()> {
