@@ -859,7 +859,7 @@ null values and non-text content. `lwc_explore` code mode also returns native
 results; mixed `all` retains its memory/code envelope without clipping the native
 code result. Resource limits produce explicit errors, not partial successful data.
 
-`lwc cg status` is routing metadata; `lwc cg inspect` is upstream status.
+`lwc cg status` includes routing metadata and graph health. When relationship completeness is unknown or degraded, `lwc cg inspect` returns this structured diagnosis. A complete native index also supports the upstream status display.
 `lwc cg help COMMAND` and `lwc cg tools` expose the selected runtime's commands and
 read-only schemas. `lwc cg configure --executable /absolute/path/to/codegraph`
 selects an existing independent runtime and the checkout's `.codegraph` index;

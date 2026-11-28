@@ -326,6 +326,10 @@ first, then open exact source evidence when a claim needs verification.
 
 ## Agent Workflow
 
+For multi-session handoff, record approved evidence with `lwc receipt record`, then resolve its immutable reference or use `lwc receipt brief --short` for the current handoff. `lwc ledger show` distinguishes delivery, ownership and acceptance. `lwc version-matrix` checks repository combinations, gitlinks and environment evidence. See the [receipt protocol](docs/evidence-receipts.md), [issue ledger](docs/role-issue-ledger.md) and [matrix manifest](docs/version-matrix.md).
+
+Use `lwc doctor --verbose` to inspect the selected roots and write eligibility, `lwc cg status` for relationship completeness, and `lwc storage` for a read-only breakdown of local storage. Relationship queries support `--require-complete`.
+
 The normal loop is short:
 
 1. Recall relevant maintained knowledge.

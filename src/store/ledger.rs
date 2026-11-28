@@ -469,7 +469,14 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT DISTINCT context FROM memory_events WHERE event_type=?1 ORDER BY context LIMIT ?2 OFFSET ?3")?;
         let ids = stmt
-            .query_map(params![FACT, limit, offset], |r| r.get::<_, String>(0))?
+            .query_map(
+                params![
+                    FACT,
+                    i64::try_from(limit).unwrap_or(i64::MAX),
+                    i64::try_from(offset).unwrap_or(i64::MAX)
+                ],
+                |r| r.get::<_, String>(0),
+            )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(json!({"issues":ids}))
     }

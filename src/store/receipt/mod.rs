@@ -141,6 +141,11 @@ pub(crate) struct Metadata {
     pub keys: Vec<String>,
     #[serde(default)]
     pub supersedes: Vec<String>,
+    /// Exact multi-repository combination attested by this version, when supplied.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub combination: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_sha256: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -212,6 +217,14 @@ impl Version {
                 .any(|c| matches!(c, "" | "." | ".."))
             || !hex(&m.sha, &[40, 64])
             || !hex(&m.evidence_sha256, &[64])
+            || m.combination.len() > 64
+            || m.combination
+                .iter()
+                .any(|(repo, sha)| !identifier(repo) || !hex(sha, &[40, 64]))
+            || m.combination.get(&m.repo).is_some_and(|sha| sha != &m.sha)
+            || m.artifact_sha256
+                .as_deref()
+                .is_some_and(|sha| !hex(sha, &[64]))
             || !m.supersedes.iter().all(|r| valid_ref(r))
         {
             return Err(invalid(
@@ -363,7 +376,11 @@ impl Store {
             [],
             |r| r.get(0),
         )?;
-        if u64::try_from(used).unwrap_or(u64::MAX).saturating_add(logical_bytes as u64) > max_bytes {
+        if u64::try_from(used)
+            .unwrap_or(u64::MAX)
+            .saturating_add(logical_bytes as u64)
+            > max_bytes
+        {
             return Err(AppError::new(
                 "receipt_capacity",
                 "insufficient Memory capacity for a pinned receipt",

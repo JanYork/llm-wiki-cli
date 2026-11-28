@@ -283,6 +283,10 @@ Agent 读取完整的有界来源，写入带引用的来源摘要，更新共�
 
 ## Agent 工作流
 
+多会话交接可用 `lwc receipt record` 登记获准公开的证据元数据，按不可变引用回读，或用 `lwc receipt brief --short` 生成接班摘要。`lwc ledger show` 分别展示投递、接手和验收事实，`lwc version-matrix` 核对目标分支、Host gitlink 与环境回执。参见[回执协议](docs/evidence-receipts.md)、[事项账本](docs/role-issue-ledger.md)和[版本矩阵清单](docs/version-matrix.md)。
+
+用 `lwc doctor --verbose` 查看当前工作树的各个根与写入资格，用 `lwc cg status` 查看关系完整性。关系查询支持 `--require-complete`。`lwc storage` 提供只读存储分项体检。
+
 日常循环只有四步：
 
 1. 召回相关的已维护知识。

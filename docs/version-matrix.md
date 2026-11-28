@@ -43,7 +43,9 @@ Each target reports its observed tip, observation time, baseline change, and whe
 
 ## B1 receipt references
 
-Obtain immutable references and authorized public metadata from the B1 `lwc receipt` owner. A manifest may reference `verified_combination`, `release_artifact` and `business_test` independently. Supply `--receipt-index public.json` for an authorized C2 projection shaped like this example.
+A manifest can reference `verified_combination`, `release_artifact` and `business_test` independently. Use the full `receipt:sha256:…` from `lwc receipt record`. The matrix resolves these references directly in the selected store, including bound team spaces, and checks task, environment and kind. A pending receipt stays pending. For a verified receipt supply a result of `passed`, `failed` or `published`; the latter applies to release artifacts. Supply an explicit `combination` for multi-repository evidence. A single-repository receipt attests only its own SHA. Supply `artifact_sha256` when attesting the artifact digest.
+
+For an external authority with opaque revision identifiers, `--receipt-index public.json` accepts an authorized projection shaped like this example. External metadata cannot override a native content-addressed receipt.
 
 ```json
 {

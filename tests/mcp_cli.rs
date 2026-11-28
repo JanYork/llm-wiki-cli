@@ -1734,6 +1734,9 @@ fn codegraph_health_agrees_across_cli_mcp_and_hook_for_interrupted_go_index() {
     let health = parse(cli(&["cg", "status"]))["health"].clone();
     assert_eq!(health["state"], "degraded");
     assert_eq!(health["pending_references"], 875);
+    let inspect = cli(&["cg", "inspect"]);
+    assert!(!String::from_utf8_lossy(&inspect.stdout).to_lowercase().contains("up to date"));
+    assert_eq!(parse(inspect)["health"], health);
     assert_eq!(health["index_state"], "indexing");
     assert_eq!(
         Path::new(health["git_root"].as_str().unwrap())

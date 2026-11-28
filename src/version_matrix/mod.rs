@@ -208,6 +208,24 @@ pub(crate) fn inspect(
         .map(|url| gitea::Gitea::new(url, authenticated))
         .transpose()?;
     let index = index.and_then(read_json::<receipts::PublicIndex>);
+    let receipt_store = if manifest.environments.values().any(|env| {
+        env.receipts
+            .iter()
+            .any(|r| r.reference.starts_with("receipt:sha256:"))
+    }) {
+        let cwd = std::env::current_dir()?;
+        crate::scope::resolve_store_path(crate::scope::Scope::Project, &cwd)
+            .ok()
+            .and_then(|path| {
+                let memory = crate::config::resolve_memory("project", &path.path).ok()?;
+                if memory.setting == crate::config::MemorySetting::Disabled {
+                    return None;
+                }
+                crate::store::Store::open_for_hook("project", path.path).ok()
+            })
+    } else {
+        None
+    };
     let mut environments = BTreeMap::new();
     for (name, env) in &manifest.environments {
         let mut targets = Vec::new();
@@ -264,7 +282,16 @@ pub(crate) fn inspect(
         let receipts: Vec<_> = env
             .receipts
             .iter()
-            .map(|r| receipts::resolve(r, index.as_ref(), &manifest.task, name, &env.combination))
+            .map(|r| {
+                receipts::resolve(
+                    r,
+                    receipt_store.as_ref(),
+                    index.as_ref(),
+                    &manifest.task,
+                    name,
+                    &env.combination,
+                )
+            })
             .collect();
         environments.insert(
             name,

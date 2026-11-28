@@ -284,6 +284,8 @@ fn run(mut cli: Cli) -> Result<Value> {
             match command {
                 CgCommand::Configure { executable, bundled: _ } => codegraph::configure(&store_path, executable.as_deref()),
                 CgCommand::Tools => crate::mcp::codegraph_tools(store_path.path.parent().unwrap().parent().unwrap()),
+                CgCommand::Inspect if health.as_ref().is_some_and(|h| h["state"] != "ready") =>
+                    codegraph::status_at(&store_path, &cwd, health),
                 CgCommand::Inspect => codegraph::run(&store_path, &[OsString::from("status")]),
                 CgCommand::Check { files, require_fresh } => codegraph::check_files(&store_path, &cwd, &files, require_fresh),
                 CgCommand::Init { verbose } => codegraph::init(&store_path, verbose),

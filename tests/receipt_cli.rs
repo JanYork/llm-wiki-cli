@@ -71,6 +71,30 @@ fn advance(m: &mut Value, previous: &Value) {
 }
 
 #[test]
+fn matrix_reads_a_content_addressed_receipt_directly_from_its_owner() {
+    let w = World::new();
+    let mut meta = data("tested-combination");
+    meta["kind"] = json!("verified_combination");
+    meta["state"] = json!("verified");
+    meta["result"] = json!("passed");
+    let commits = json!({"Voice": meta["sha"], "Host":"b".repeat(40)});
+    meta["combination"] = commits.clone();
+    let version = w.record(&meta)["receipt"].clone();
+    let matrix = json!({"task":"C30","owner":"release",
+        "repositories":{"Host":{"checkout":"."},"Voice":{"checkout":"./voice"}},
+        "environments":{"TEST":{"combination":commits,"targets":[{"repo":"Host","branch":"test","source":"git"}],
+        "receipts":[{"reference":version["reference"],"kind":"verified_combination"}]}}});
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("matrix.json");
+    std::fs::write(&path, matrix.to_string()).unwrap();
+    let report = w.ok(&["version-matrix", "--manifest", path.to_str().unwrap()]);
+    let evidence = &report["environments"]["TEST"]["receipts"][0];
+    assert_eq!(evidence["reference"], version["reference"]);
+    assert_eq!(evidence["outcome"], "passed");
+    assert_eq!(evidence["combination_status"], "matched");
+}
+
+#[test]
 fn c30_pending_to_fifteen_preserves_identity_history_and_offline_verification() {
     let w = World::new();
     let first = data("voice-final");

@@ -49,6 +49,7 @@ enum Outcome {
 
 pub(super) fn resolve(
     r: &Reference,
+    store: Option<&crate::store::Store>,
     index: Option<&PublicIndex>,
     task: &str,
     environment: &str,
@@ -56,10 +57,24 @@ pub(super) fn resolve(
 ) -> Value {
     let mut result = json!({"reference": r.reference, "kind":r.kind, "source":"receipt",
         "checked_at":Utc::now(), "status":"unknown"});
-    let Some(m) = index
-        .and_then(|i| i.get(&r.reference))
-        .and_then(|record| Metadata::deserialize(record).ok())
-    else {
+    let record =
+        if r.reference.starts_with("receipt:sha256:") {
+            store.and_then(|s| s.resolve_receipt(&r.reference).ok()).map(|v| {
+            let m = v.metadata;
+            let combination = if m.combination.is_empty() {
+                BTreeMap::from([(m.repo, m.sha)])
+            } else { m.combination };
+            let outcome = match m.state {
+                crate::store::receipt::State::Pending => "pending",
+                crate::store::receipt::State::Verified => &m.result,
+            };
+            json!({"task":m.task,"environment":m.environment,"kind":m.kind,"observed_at":m.at,
+                "outcome":outcome,"combination":combination,"artifact_sha256":m.artifact_sha256})
+        })
+        } else {
+            index.and_then(|i| i.get(&r.reference)).cloned()
+        };
+    let Some(m) = record.and_then(|v| Metadata::deserialize(v).ok()) else {
         return result;
     };
     if m.task != task
