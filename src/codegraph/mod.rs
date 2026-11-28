@@ -5,6 +5,7 @@ use crate::{
     error::{AppError, Result},
     scope::{StorePath, global_lwc_root},
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -783,7 +784,29 @@ fn build_configured_command(
     executable: &Path,
     home: &Path,
 ) -> Command {
-    let mut command = Command::new(executable);
+    let bundled_server = paths.external.is_none()
+        && std::env::var_os("LWC_CODEGRAPH_BINARY").is_none()
+        && matches!(args, [serve, mcp] if serve == "serve" && mcp == "--mcp");
+    let mut command = if bundled_server {
+        // v1.5.0-lwc.1's bin/codegraph[.cmd] launches this Node and CLI.
+        // Passing the preload in execArgv also applies it to the shared daemon.
+        let bundle = executable.parent().unwrap().parent().unwrap();
+        let mut node = Command::new(bundle.join(if cfg!(windows) { "node.exe" } else { "node" }));
+        let preload = STANDARD.encode(format!(
+            "const watcherPatch = {};\n{}",
+            json!(include_str!("watcher-recovery.patch")),
+            include_str!("watcher-recovery.mjs")
+        ));
+        node.args(["--liftoff-only", "--disable-warning=ExperimentalWarning"])
+            .arg(format!("--import=data:text/javascript;base64,{preload}"))
+            .arg(bundle.join("lib/dist/bin/codegraph.js"));
+        if std::env::var_os("CODEGRAPH_HOST_PPID").is_none() {
+            node.env("CODEGRAPH_HOST_PPID", std::process::id().to_string());
+        }
+        node
+    } else {
+        Command::new(executable)
+    };
     command
         .args(args)
         .current_dir(&paths.project)
@@ -806,41 +829,11 @@ fn build_configured_command(
 pub(crate) fn mcp_command(project: &Path) -> Result<Command> {
     let paths = Paths::from_project(fs::canonicalize(project)?)?;
     validate_index(&paths)?;
-    let executable = binary(&paths).ok_or_else(|| {
-        AppError::new(
-            "codegraph_runtime_missing",
-            "run `lwc cg init` to install the pinned CodeGraph runtime",
-        )
-    })?;
-    let home = if paths.external.is_some() {
-        crate::scope::global_lwc_root()?
-            .parent()
-            .unwrap()
-            .to_path_buf()
-    } else {
-        paths.runtime.join("home")
-    };
-    let mut command = Command::new(executable);
-    command
-        .args(["serve", "--mcp"])
-        .current_dir(&paths.project)
-        .env(
-            "CODEGRAPH_DIR",
-            if paths.external.is_some() {
-                ".codegraph"
-            } else {
-                ".lwc/codegraph"
-            },
-        )
-        .env(
-            "CODEGRAPH_MCP_TOOLS",
-            "search,callers,callees,impact,node,explore,status,files",
-        )
-        .env("CODEGRAPH_TELEMETRY", "0")
-        .env("DO_NOT_TRACK", "1")
-        .env("NO_COLOR", "1")
-        .env("HOME", &home)
-        .env("USERPROFILE", &home);
+    let mut command = configured_command(&paths, &["serve".into(), "--mcp".into()])?;
+    command.env(
+        "CODEGRAPH_MCP_TOOLS",
+        "search,callers,callees,impact,node,explore,status,files",
+    );
     Ok(command)
 }
 
