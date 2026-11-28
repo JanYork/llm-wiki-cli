@@ -1236,6 +1236,26 @@ done
         json!({"preserved": true})
     );
     assert!(!log.contains("/tmp/forged-project"));
+
+    // Once the index is complete, status includes the native tool's own fields again.
+    rusqlite::Connection::open(project.join(".lwc/codegraph/codegraph.db"))
+        .unwrap()
+        .execute_batch("UPDATE project_metadata SET value='complete'; DELETE FROM unresolved_refs;")
+        .unwrap();
+    let status = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
+        "name":"lwc_codegraph","arguments":{"command":"status","projectPath":project}
+    }});
+    let output = run_mcp_in_with_env(
+        &project,
+        Some(&home),
+        None,
+        Some(&fake),
+        Some(&temp.path().join("status.log")),
+        &[status],
+    );
+    let result = &responses(&output)[0]["result"];
+    assert_eq!(result["futureField"], expected["futureField"]);
+    assert_eq!(result["_meta"]["lwc/health"]["state"], "ready");
 }
 
 #[test]
@@ -1779,8 +1799,17 @@ fn codegraph_health_agrees_across_cli_mcp_and_hook_for_interrupted_go_index() {
         json!({"command":"health","projectPath":project}),
         json!({"command":"impact","projectPath":project,"requireComplete":true}),
         json!({"command":"health","projectPath":project,"requireFresh":true,"files":files}),
+        json!({"command":"status","projectPath":project}),
+        json!({"command":"codegraph_status","projectPath":project}),
     ].map(|args| json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"lwc_codegraph","arguments":args}}));
-    let replies = responses(&run_mcp_in(&project, Some(&home), &calls));
+    let replies = responses(&run_mcp_in_with_env(
+        &project,
+        Some(&home),
+        None,
+        Some(&temp.path().join("missing-codegraph")),
+        None,
+        &calls,
+    ));
     assert_eq!(replies[0]["result"]["structuredContent"], health);
     assert_eq!(replies[1]["result"]["isError"], true);
     assert_eq!(
@@ -1793,6 +1822,14 @@ fn codegraph_health_agrees_across_cli_mcp_and_hook_for_interrupted_go_index() {
         }
     );
     assert_eq!(replies[2]["result"]["structuredContent"], checked["health"]);
+    for reply in &replies[3..5] {
+        assert_eq!(reply["result"]["_meta"]["lwc/health"], health, "{reply}");
+        assert_eq!(
+            serde_json::from_str::<Value>(reply["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap(),
+            health
+        );
+    }
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_lwc"))
         .current_dir(&project)

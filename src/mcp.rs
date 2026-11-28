@@ -662,10 +662,12 @@ fn call_codegraph(
     } else {
         None
     };
-    if args.command == "health" {
+    if let Some(health) = &health
+        && (args.command == "health" || (name == "status" && health["state"] != "ready"))
+    {
         return Ok(
-            json!({"content":[{"type":"text","text":health.as_ref().unwrap().to_string()}],
-            "structuredContent":health}),
+            json!({"content":[{"type":"text","text":health.to_string()}],
+            "structuredContent":health, "_meta":{"lwc/health":health}}),
         );
     }
     let tool = normalize_codegraph_tool(&args.command)?;

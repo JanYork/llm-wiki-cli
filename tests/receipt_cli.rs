@@ -71,6 +71,49 @@ fn advance(m: &mut Value, previous: &Value) {
 }
 
 #[test]
+fn json_output_exits_quietly_when_the_reader_closes_the_pipe() {
+    let w = World::new();
+    for args in [&["doctor"][..], &["receipt", "brief", "--short"]] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let output = Command::new(env!("CARGO_BIN_EXE_lwc"))
+            .current_dir(&w.project)
+            .env("HOME", &w.home)
+            .env("USERPROFILE", &w.home)
+            .env("LWC_PROJECT_ROOT", &w.project)
+            .args(args)
+            .stdout(writer)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{args:?}: {output:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn json_output_reports_write_errors_for_an_unwritable_destination() {
+    use std::{os::fd::OwnedFd, os::unix::net::UnixDatagram};
+
+    let w = World::new();
+    // A valid descriptor with no peer rejects writes without producing EPIPE.
+    let destination = OwnedFd::from(UnixDatagram::unbound().unwrap());
+    let output = Command::new(env!("CARGO_BIN_EXE_lwc"))
+        .current_dir(&w.project)
+        .env("HOME", &w.home)
+        .env("LWC_PROJECT_ROOT", &w.project)
+        .arg("doctor")
+        .stdout(destination)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["error"]["code"], "io_error");
+}
+
+#[test]
 fn matrix_reads_a_content_addressed_receipt_directly_from_its_owner() {
     let w = World::new();
     let mut meta = data("tested-combination");

@@ -309,9 +309,5 @@ pub(super) fn brief(
             break;
         }
     }
-    if short {
-        println!("{brief}");
-        return Ok(Value::Null);
-    }
     Ok(brief)
 }
