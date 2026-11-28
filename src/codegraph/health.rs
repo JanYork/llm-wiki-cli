@@ -1,6 +1,70 @@
 use super::*;
 use rusqlite::OptionalExtension;
 
+const BUILD_RECEIPT: &str = "lwc-full-build.json";
+
+#[derive(Serialize, Deserialize)]
+struct FullBuild {
+    checkout: PathBuf,
+    completed_at: chrono::DateTime<chrono::Utc>,
+    commit: Option<String>,
+}
+
+fn clean_head(project: &Path) -> Option<String> {
+    let (root, head) = source_identity(project);
+    if root? != project.canonicalize().ok()? {
+        return None;
+    }
+    let status = Command::new("git")
+        .current_dir(project)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
+        .args(["status", "--porcelain", "--untracked-files=normal"])
+        .output()
+        .ok()?;
+    status.status.success().then_some(())?;
+    status.stdout.is_empty().then_some(head).flatten()
+}
+
+fn complete_time(paths: &Paths) -> Option<chrono::DateTime<chrono::Utc>> {
+    validate_index(paths).ok()?;
+    let db =
+        crate::store::open_snapshot_connection(&paths.index.join("codegraph.db"), Duration::ZERO)
+            .ok()?;
+    let time = db
+        .query_row(
+            "SELECT updated_at FROM project_metadata WHERE key='index_state' AND value='complete'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .ok()?;
+    chrono::DateTime::from_timestamp_millis(time)
+}
+
+pub(super) fn full_build(paths: &Paths, args: &[OsString]) -> Result<Value> {
+    if paths.external.is_some() {
+        return execute(paths, args);
+    }
+    let previous = complete_time(paths);
+    let before = clean_head(&paths.project);
+    let result = execute(paths, args)?;
+    if let Some(completed_at) = complete_time(paths).filter(|t| Some(*t) != previous) {
+        let receipt = FullBuild {
+            checkout: paths.project.clone(),
+            completed_at,
+            commit: before.filter(|sha| clean_head(&paths.project).as_ref() == Some(sha)),
+        };
+        let mut file = tempfile::NamedTempFile::new_in(&paths.index)?;
+        serde_json::to_writer(file.as_file_mut(), &receipt).map_err(io::Error::other)?;
+        file.persist(paths.index.join(BUILD_RECEIPT))
+            .map_err(|e| e.error)?;
+    }
+    Ok(result)
+}
+
 // Find the source worktree before looking at the Wiki-selected index root.
 // Keep Git off the common non-repository Hook path, and bound a slow Git
 // invocation independently from the SQLite observation.
@@ -82,10 +146,20 @@ pub(super) fn observe(paths: &Paths, source: &Path) -> Value {
 
     let mut marker = None;
     let mut successful_refresh = None;
+    let mut recorded_build = None;
     let mut pending = None;
     let mut unmatched = None;
     let observation = (|| -> Result<()> {
         validate_index(paths)?;
+        let receipt = paths.index.join(BUILD_RECEIPT);
+        if paths.external.is_none()
+            && fs::symlink_metadata(&receipt).is_ok_and(|m| m.is_file() && m.len() <= 8192)
+        {
+            recorded_build = fs::File::open(receipt)
+                .ok()
+                .and_then(|f| serde_json::from_reader::<_, FullBuild>(f.take(8192)).ok())
+                .filter(|r| r.checkout == paths.project);
+        }
         if paths.external.is_none()
             && fs::symlink_metadata(paths.index.join("codegraph.lock")).is_ok()
         {
@@ -150,13 +224,20 @@ pub(super) fn observe(paths: &Paths, source: &Path) -> Value {
         "unknown"
     };
 
+    let indexed_commit = recorded_build
+        .as_ref()
+        .filter(|r| Some(r.completed_at) == successful_refresh)
+        .and_then(|r| r.commit.as_ref());
+    let last_successful_refresh =
+        successful_refresh.or_else(|| recorded_build.as_ref().map(|r| r.completed_at));
     json!({
         "state": match relationship { "complete" => "ready", "incomplete" => "degraded", _ => "unknown" },
         "git_root": git_root, "source_head": head, "index_checkout": paths.project, "index_root": paths.index,
-        "indexed_commit": null, "index_state": marker,
+        "indexed_commit": indexed_commit, "indexed_commit_scope":"last_complete_full_build",
+        "last_observed_full_build":recorded_build, "index_state": marker,
         "relationship_scope": "native_index_only", "relationship_completeness": relationship,
         "pending_references": pending, "has_unmatched_references": unmatched,
-        "last_successful_refresh": successful_refresh, "refresh_scope": "last_recorded_complete_full_index",
+        "last_successful_refresh": last_successful_refresh, "refresh_scope": "last_recorded_complete_full_index",
         "file_hash_coverage": {"scope":"explicit_files_only","checked":0,"fresh":0},
         "degradation_reasons": reasons,
     })

@@ -616,6 +616,29 @@ fn native_partial_index_keeps_four_go_definitions_navigable() {
             .output()
             .unwrap()
     };
+    std::fs::write(project.join(".gitignore"), ".lwc/\n").unwrap();
+    for args in [
+        vec!["init", "-q"],
+        vec!["add", "."],
+        vec![
+            "-c",
+            "user.name=fixture",
+            "-c",
+            "user.email=test@localhost",
+            "commit",
+            "-qm",
+            "Go fixture",
+        ],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(&project)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
     let init = cg(&["init"]);
     assert!(
         init.status.success(),
@@ -623,6 +646,12 @@ fn native_partial_index_keeps_four_go_definitions_navigable() {
         String::from_utf8_lossy(&init.stderr)
     );
     let db = rusqlite::Connection::open(project.join(".lwc/codegraph/codegraph.db")).unwrap();
+    let full: Value = serde_json::from_slice(&cg(&["status"]).stdout).unwrap();
+    assert!(full["health"]["indexed_commit"].is_string(), "{full}");
+    assert_eq!(
+        full["health"]["indexed_commit"],
+        full["health"]["source_head"]
+    );
     db.execute_batch(
         "BEGIN;
         UPDATE project_metadata SET value='indexing' WHERE key='index_state';
@@ -633,6 +662,12 @@ fn native_partial_index_keeps_four_go_definitions_navigable() {
     )
     .unwrap();
     drop(db);
+    let interrupted: Value = serde_json::from_slice(&cg(&["status"]).stdout).unwrap();
+    assert!(interrupted["health"]["indexed_commit"].is_null());
+    assert_eq!(
+        interrupted["health"]["last_successful_refresh"],
+        full["health"]["last_successful_refresh"]
+    );
     for (file, name) in files {
         let output = cg(&["--require-fresh", "--file", file, "node", name]);
         assert!(

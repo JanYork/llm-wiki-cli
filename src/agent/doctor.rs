@@ -62,7 +62,11 @@ fn doctor_for_store(
         || checkout_store.clone(),
         |path| StorePath::new(Scope::Project, path.clone()),
     );
-    let graph_store = scope::code_store(cwd)?;
+    let graph_store = if client == "mcp" {
+        checkout_store.clone()
+    } else {
+        scope::code_store(cwd)?
+    };
     let cg = codegraph::status_at(&graph_store, cwd, None)?;
     let mut value = readiness_for_store(cwd, None, None, &wiki, Some(&cg))?;
     value["access"] = json!({

@@ -33,7 +33,7 @@ pub(crate) fn memory_event_coverage(
     let source = &source.conn;
     let source_version = store_identity(source)?;
     if same {
-        let count: usize =
+        let count: i64 =
             source.query_row("SELECT count(*) FROM memory_events", [], |row| row.get(0))?;
         return Ok(
             json!({"status":"complete","source_version":source_version,"target_version":source_version,

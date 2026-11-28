@@ -311,7 +311,6 @@ fn run(mut cli: Cli) -> Result<Value> {
             let health = if require_complete || require_fresh || !files.is_empty() || relation || inspect {
                 let health = codegraph::query_health(&store_path, &cwd, &files, require_fresh)?;
                 if require_complete { codegraph::require_complete(&health)?; }
-                if relation || inspect { eprintln!("LWC_CODEGRAPH_HEALTH {health}"); }
                 Some(health)
             } else { None };
             match command {
@@ -323,7 +322,11 @@ fn run(mut cli: Cli) -> Result<Value> {
                 CgCommand::Check { files, require_fresh } => codegraph::check_files(&store_path, &cwd, &files, require_fresh),
                 CgCommand::Init { verbose } => codegraph::init(&store_path, verbose),
                 CgCommand::Status => codegraph::status_at(&store_path, &cwd, health),
-                CgCommand::Run(args) => codegraph::run(&store_path, &args),
+                CgCommand::Run(args) => {
+                    let result = codegraph::run(&store_path, &args)?;
+                    if relation && let Some(health) = health { eprintln!("LWC_CODEGRAPH_HEALTH {health}"); }
+                    Ok(result)
+                }
             }
         }
         Command::Office {

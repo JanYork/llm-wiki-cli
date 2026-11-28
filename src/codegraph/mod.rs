@@ -81,7 +81,7 @@ pub fn init(store: &StorePath, verbose: bool) -> Result<Value> {
     if verbose {
         args.push(OsString::from("--verbose"));
     }
-    execute(&paths, &args)
+    health::full_build(&paths, &args)
 }
 
 pub fn run(store: &StorePath, args: &[OsString]) -> Result<Value> {
@@ -172,6 +172,9 @@ pub fn run(store: &StorePath, args: &[OsString]) -> Result<Value> {
         // have arrived since preflight, so don't certify an ambiguous success.
         wait_for_sync_lock(&paths.index, Duration::ZERO)?;
         return Ok(result);
+    }
+    if name == "index" {
+        return health::full_build(&paths, &forwarded);
     }
     execute(&paths, &forwarded)
 }
@@ -1314,7 +1317,7 @@ pub fn check_files(
     let fresh = !checks.is_empty() && checks.iter().all(|check| check["state"] == "fresh");
     health::add_file_coverage(&mut health, &checks);
     let result = json!({"health":health, "checkout": project, "index": paths.index, "files": checks, "fresh": fresh,
-        "coverage": "explicit_files_only", "relationship_completeness": health["relationship_completeness"], "indexed_commit":null, "hash_algorithm":"sha256",
+        "coverage": "explicit_files_only", "relationship_completeness": health["relationship_completeness"], "indexed_commit":health["indexed_commit"], "hash_algorithm":"sha256",
         "checked_at": chrono::Utc::now().to_rfc3339()});
     if require_fresh && !fresh {
         return Err(AppError::new(

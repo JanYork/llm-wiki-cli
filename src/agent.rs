@@ -692,8 +692,16 @@ fn apply_scoped_context_work(
     }
     value["agent_context"] = context.readiness(Some(bound));
     let object = value.as_object_mut().expect("readiness object");
-    object.remove("plan");
-    object.remove("todo");
+    // An unreadable config is still evidence. Dropping it here would turn a
+    // failed probe into an instruction to enable the capability.
+    for capability in ["plan", "todo"] {
+        if !object
+            .get(capability)
+            .is_some_and(|v| v["error_code"].is_string())
+        {
+            object.remove(capability);
+        }
+    }
     if bound && let Some(default_scope) = plan_scope {
         let primary_scope = plans
             .first()

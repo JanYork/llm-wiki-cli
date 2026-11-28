@@ -519,9 +519,20 @@ fn doctor_distinguishes_root_external_and_nested_worktree_versions() {
         git(&nested, &["rev-parse", "HEAD"])
     );
     assert_eq!(project["git_matches_cg_checkout_head"], true);
-    let shared = w.ok(&["--shared-wiki", main.to_str().unwrap(), "doctor", "--verbose"]);
-    assert_eq!(shared["project"]["wiki_selection"], "explicit_shared_read_only");
-    assert_eq!(shared["project"]["wiki_owner_head"], owner["project"]["git_head"]);
+    let shared = w.ok(&[
+        "--shared-wiki",
+        main.to_str().unwrap(),
+        "doctor",
+        "--verbose",
+    ]);
+    assert_eq!(
+        shared["project"]["wiki_selection"],
+        "explicit_shared_read_only"
+    );
+    assert_eq!(
+        shared["project"]["wiki_owner_head"],
+        owner["project"]["git_head"]
+    );
     assert_eq!(shared["project"]["memory_access"]["write"], "unavailable");
     assert_eq!(shared["project"]["cg_index"], project["cg_index"]);
     assert!(!nested.join(".lwc").exists());
