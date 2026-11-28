@@ -42,3 +42,31 @@
 修复后，通用 JSON 和 `receipt brief --short` 遇到断管均以 0 退出，stderr 为空。向无接收地址的数据报套接字写入时，CLI 返回结构化 `io_error` 并以 1 退出。MCP 的 `status` 与 `codegraph_status` 可直接报告降级原因，索引恢复后继续转发原生状态并附上健康信息。
 
 mini-pro 通过格式检查和四个集成测试目标，共 169 项通过（CLI 123、CodeGraph 9、MCP 28、Receipt 9）。CodeGraph 的原生 Go 定位用例为默认忽略项，本轮沿用上节已单独执行的记录。
+
+## 全面验收与真实客户端复核
+
+受测生产代码为 `37c0503b8c55bca0b7966776186b703e22a42d0b`。在 mini-pro 的 macOS 26.6.2 arm64 上，用 Git 树对象核对全部受跟踪文件。现场工作树清单只读采集，编译、测试及故障复现均在 Pro 上进行。
+
+| 验收对象 | 方法与结果 |
+| --- | --- |
+| 工作树归属 | 按现场一个主树、九个外置树、四个嵌套树的关系，在 Pro 注册 14 个真实 Git checkout，保留各自的现场提交 SHA，省略业务文件内容。14/14 的 Git 根、CG 根和 HEAD 匹配。13 个无独立库的树均保持未初始化，单次显式共享指向主树 Wiki 且不可写。另在 Pro 自身的 Chainstore checkout 直接运行只读 doctor，确认 SHA 正确且未生成 `.lwc`。 |
+| CodeGraph | 固定原生运行时能定位四个 Go 定义。两次独立的双客户端 watcher 验收都通过，末次从解锁到索引更新用时 29.97 秒，后续两次保存均核对符号和内容哈希。 |
+| Codex | 真实 Codex CLI 0.149.0 从隔离用户目录读到候选版本的 MCP 配置，其 app-server 返回 8 个 LWC 工具，包含 `lwc_inspect`、`lwc_codegraph`。按配置启动服务并调用 `lwc_inspect`，回执含正确的主树 SHA 与 MCP 入口。 |
+| Antigravity | 使用校验过签名和 SHA-256 的 agy 1.5.18。原插件虽显示启用，严格校验却指出规则缺少 trigger，另有插件版本缺失警告。修复后，全局同版本旧安装能刷新，项目级新安装也通过 `agy plugin validate --strict`，均识别 8 个 Skill、1 条有效规则、1 个 MCP 服务和 1 个 Hook。两种安装再次执行均为 unchanged。按插件配置调用 MCP doctor 通过。此处验收 CLI 宿主和协议入口，未启动登录后的桌面会话。 |
+| 回执与权限 | 六组带相似反例的检索均排名第一。并行构建期间该轮查询耗时 1.374–1.594 ms，含 CLI 启动耗时 16.513–17.638 ms。隔离的本地回环团队服务通过 15 个权限、删除、恢复和同步生命周期场景。 |
+| Memory 基准 | 旧基准从精简回执读取仅完整回执提供的逻辑字节数，导致校准阶段提前退出。改为显式读取完整回执后，原有 20 条标注查询及质量、保留策略、时延门槛均执行通过。 |
+
+验收在独立用户配置和临时服务中进行。14 棵树的拓扑重放没有复制现场 Wiki 或私有证据，也没有向业务工作树安装候选版本。
+
+另在 Pro 启动了签名已验证的 Antigravity Desktop 2.35.2。其原生渲染进程在独立配置中进入登录界面，报告 `outcome=no_token`。桌面端登录后的工具菜单及对话调用仍缺少实测证据。
+
+最终 Git 源码树为 `58cc80b0465e03a1afb7b2e72221e2e5a9e327d7`。以下是本轮实际执行结果。
+
+| 检查 | 结果 |
+| --- | --- |
+| Rust 全量 | `cargo test --locked --all-targets --no-fail-fast` 汇总 46 个目标，934 通过、0 失败、19 项默认忽略。另行运行了忽略项中的原生 Go 定位及 Temporal Memory 基准。其余默认忽略项包含子进程夹具、专项容量测试、外部语料和性能基准。 |
+| 构建与静态检查 | `cargo fmt --all -- --check`、`cargo clippy --locked --all-targets -- -D warnings` 和 `cargo build --locked --release` 通过。release 二进制运行成功。以该二进制执行 Memory 基准，20 条标注查询的首位命中率为 100%，五组配对写入的 P95 比值中位数为 1.031，门槛为 1.25。 |
+| 客户端与分发 | Node 宿主集成、npm 包和站点契约合计 31/31；Codex 插件检查通过，安装脚本 11 项及发布工作流契约通过。 |
+| 界面 | Viewer 11/11、类型检查、构建及提交版 dist 一致性通过。管理端通过 409 条双语文本检查和生产构建。 |
+
+本次原生平台为 macOS arm64，Windows 专属路径用例未在 Windows 运行。
