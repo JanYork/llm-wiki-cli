@@ -42,7 +42,11 @@ query.
   <img src="https://raw.githubusercontent.com/JanYork/llm-wiki-cli/main/docs/images/lwc-overview-en.png" alt="LWC product overview" width="820">
 </p>
 
-## Self-hosted team memory — v0.19.5
+## New in v0.20.0
+
+Inspect CodeGraph coverage and unresolved references separately, diagnose worktree ownership, and hand off work with versioned evidence. [Release notes](docs/releases/v0.20.0.md).
+
+## Self-hosted team memory
 
 LWC team spaces keep core memory in local SQLite and Wiki files and synchronize
 it automatically through a self-hosted server. External Agents resolve conflicts

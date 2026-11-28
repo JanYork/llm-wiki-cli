@@ -39,7 +39,11 @@ LWC 把经过筛选的文档转化为可长期维护的 Wiki。Agent 负责理�
   <img src="https://raw.githubusercontent.com/JanYork/llm-wiki-cli/main/docs/images/lwc-overview-zh.png" alt="LWC 产品概览" width="820">
 </p>
 
-## 自建团队记忆 — v0.19.5
+## v0.20.0 更新
+
+分别检查 CodeGraph 文件覆盖和待解析引用，诊断工作树归属，使用带版本的证据交接任务。[版本说明](docs/releases/v0.20.0.md)。
+
+## 自建团队记忆
 
 团队空间将核心记忆保留在本地 SQLite 与 Wiki，再由 LWC 自动双向同步。
 外部智能体通过命令行或工具接口处理冲突，程序不内嵌模型。团队界面支持中英文，
