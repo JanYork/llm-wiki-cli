@@ -44,15 +44,15 @@ lwc cg affected src/example.rs --json
 lwc cg tools
 ```
 
-CLI forwarding preserves native stdout, stderr and exit status. Do not parse an
+CLI forwarding streams native output. Callers, callees, impact, affected and inspect also emit a preflight `LWC_CODEGRAPH_HEALTH` JSON line on stderr. Do not parse an
 LWC `stdout` wrapper. `affected --stdin` accepts a bounded newline-separated file
 list, validates every path, and returns upstream test candidates, not executed tests.
 
 MCP `lwc_codegraph` supports search, callers, callees, impact, node, explore,
-status and files (also `codegraph_` names). Use the published native argument schema;
+status and files (also `codegraph_` names). The LWC `health` command reads local evidence even when the native executable is unavailable. Use the published native argument schema;
 `command: schema` or `lwc cg tools` exposes the selected runtime's read-only schemas.
 LWC validates and supplies canonical `projectPath`. Results retain the complete
-native CallToolResult, including nulls, non-text content and error flags. LWC's own
+native content, structured data and error flags. Relationship and status calls append a health text item and expose the same receipt at `_meta["lwc/health"]`. LWC's own
 transport/path/timeout failures remain identifiable errors. Oversized protocol
 frames fail explicitly instead of silently truncating results.
 
@@ -64,6 +64,8 @@ Use the pure code entry for code navigation.
 ## Freshness and trust
 
 ```bash
+lwc cg --require-complete callers Example
+lwc cg --file src/example.rs status
 lwc cg check src/example.rs --require-fresh
 lwc cg --require-fresh --file src/example.rs node Example
 ```
@@ -74,6 +76,24 @@ missing or unreadable evidence; it never infers freshness from an empty queue.
 Checks name their scope and observation time. They do not promise a repository-wide
 snapshot, query-wide completeness, dynamic-call coverage or files changing after
 the check. Indexed commit is unknown when the runtime does not provide it.
+
+CLI status, MCP health and Hook readiness share the `health` receipt. It identifies
+the source Git root and HEAD, selected index checkout, recorded full-build state,
+pending references, known unmatched references and explicit hash sample size.
+`last_successful_refresh` is the timestamp of a surviving complete full-build
+marker. An interrupted build can overwrite that marker. Incremental sync time
+and indexed commit are unavailable in the pinned runtime.
+
+Use `--require-complete` or MCP `requireComplete: true` for recorded relationship
+coverage. A complete build and empty resolution backlog with no known unmatched
+references can pass. Degraded or unknown evidence returns
+`codegraph_completeness_unproven`. This preflight describes the selected native
+index. Dynamic calls and concurrent changes remain outside that observation.
+Named-file freshness is checked independently.
+
+A bundled `cg sync` backs off for up to two seconds when the native writer lock
+is present. `codegraph_writer_busy` is retryable after the owner releases the
+lock. The native watcher has its own retry budget.
 
 Use `lwc cg sync` to sync an existing authorized index when current work needs fresh evidence, then
 recheck. Initialization/downloads require established authorization; missing

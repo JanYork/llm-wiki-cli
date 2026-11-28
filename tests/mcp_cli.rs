@@ -1114,7 +1114,15 @@ fn mcp_codegraph_gateway_forwards_read_only_aliases_with_canonical_path_and_raw_
     let home = temp.path().join("home");
     fs::create_dir_all(project.join(".lwc/codegraph")).unwrap();
     fs::create_dir_all(&home).unwrap();
-    fs::write(project.join(".lwc/codegraph/codegraph.db"), b"indexed").unwrap();
+    rusqlite::Connection::open(project.join(".lwc/codegraph/codegraph.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE project_metadata(key TEXT,value TEXT,updated_at INTEGER);
+            INSERT INTO project_metadata VALUES ('index_state','partial',1000);
+            CREATE TABLE unresolved_refs(status TEXT);
+            INSERT INTO unresolved_refs VALUES ('pending');",
+        )
+        .unwrap();
     let fake = temp.path().join("codegraph");
     let log = temp.path().join("codegraph.log");
     fs::write(
@@ -1180,9 +1188,20 @@ done
         "annotations": {"audience": ["assistant"]},
         "futureField": {"preserved": true}
     });
-    for response in responses(&output) {
-        assert_eq!(response["result"], expected);
-    }
+    let replies = responses(&output);
+    assert_eq!(replies[0]["result"], expected);
+    let mut callers = replies[1]["result"].clone();
+    let coverage = callers.as_object_mut().unwrap().remove("_meta").unwrap();
+    assert_eq!(coverage["lwc/health"]["state"], "degraded");
+    assert_eq!(coverage["lwc/health"]["pending_references"], 1);
+    let note = callers["content"].as_array_mut().unwrap().pop().unwrap();
+    assert!(
+        note["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("LWC_CODEGRAPH_HEALTH ")
+    );
+    assert_eq!(callers, expected);
 
     let log = fs::read_to_string(log).unwrap();
     let enabled = log
@@ -1514,7 +1533,8 @@ done
         .find(|t| t["name"] == "lwc_codegraph")
         .unwrap();
     let branches = tool["inputSchema"]["oneOf"].as_array().unwrap();
-    assert_eq!(branches.len(), 2);
+    assert_eq!(branches.len(), 3);
+    assert_eq!(branches[2]["properties"]["command"]["const"], "health");
     assert_eq!(
         branches[0]["properties"]["arguments"]["required"],
         json!(["symbol"])
@@ -1625,4 +1645,189 @@ fn mcp_discussion_shares_contract_and_enforces_workspace_and_context() {
     assert_eq!(r[0]["result"]["structuredContent"]["revision"], 1);
     assert_eq!(r[1]["result"]["structuredContent"]["pending"], json!(["q"]));
     assert_eq!(r[2]["result"]["isError"], true);
+}
+
+#[test]
+fn codegraph_health_agrees_across_cli_mcp_and_hook_for_interrupted_go_index() {
+    use sha2::{Digest, Sha256};
+
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    let home = temp.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let index = project.join(".lwc/codegraph");
+    fs::create_dir_all(&index).unwrap();
+    for args in [
+        vec!["init", "-q"],
+        vec![
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "fixture",
+        ],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(&project)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let files = [
+        "host/main.go",
+        "product/assembly.go",
+        "gateway/assembly.go",
+        "system/main.go",
+    ];
+    let conn = rusqlite::Connection::open(index.join("codegraph.db")).unwrap();
+    conn.execute_batch("
+        CREATE TABLE files(path TEXT PRIMARY KEY, content_hash TEXT NOT NULL);
+        CREATE TABLE project_metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
+        INSERT INTO project_metadata VALUES ('index_state','indexing',1000);
+        CREATE TABLE unresolved_refs(status TEXT NOT NULL);
+        CREATE INDEX idx_unresolved_status ON unresolved_refs(status);
+        WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<875)
+        INSERT INTO unresolved_refs SELECT 'pending' FROM seq;
+    ").unwrap();
+    for (i, file) in files.iter().enumerate() {
+        let source = format!("package fixture\nfunc F{i}() {{}}\n");
+        fs::create_dir_all(project.join(file).parent().unwrap()).unwrap();
+        fs::write(project.join(file), &source).unwrap();
+        conn.execute(
+            "INSERT INTO files VALUES (?1, ?2)",
+            rusqlite::params![
+                *file,
+                Sha256::digest(source.as_bytes())
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>()
+            ],
+        )
+        .unwrap();
+    }
+
+    let cli = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_lwc"))
+            .current_dir(&project)
+            .env("HOME", &home)
+            .env_remove("LWC_PROJECT_ROOT")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let parse = |output: std::process::Output| -> Value {
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let health = parse(cli(&["cg", "status"]))["health"].clone();
+    assert_eq!(health["state"], "degraded");
+    assert_eq!(health["pending_references"], 875);
+    assert_eq!(health["index_state"], "indexing");
+    assert_eq!(
+        Path::new(health["git_root"].as_str().unwrap())
+            .canonicalize()
+            .unwrap(),
+        project.canonicalize().unwrap()
+    );
+    let head = Command::new("git")
+        .current_dir(&project)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        health["source_head"],
+        String::from_utf8(head.stdout).unwrap().trim()
+    );
+    assert!(health["indexed_commit"].is_null());
+    assert!(health["last_successful_refresh"].is_null());
+
+    let checked = parse(cli(
+        &[&["cg", "check", "--require-fresh"][..], &files].concat()
+    ));
+    assert_eq!(checked["fresh"], true);
+    assert_eq!(checked["health"]["file_hash_coverage"]["fresh"], 4);
+    assert_eq!(checked["relationship_completeness"], "incomplete");
+    let strict = cli(&["cg", "--require-complete", "callers", "F0"]);
+    assert!(!strict.status.success());
+    let error: Value = serde_json::from_slice(&strict.stderr).unwrap();
+    assert_eq!(error["error"]["code"], "codegraph_completeness_unproven");
+    assert_eq!(error["error"]["details"], health);
+
+    let calls = [
+        json!({"command":"health","projectPath":project}),
+        json!({"command":"impact","projectPath":project,"requireComplete":true}),
+        json!({"command":"health","projectPath":project,"requireFresh":true,"files":files}),
+    ].map(|args| json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"lwc_codegraph","arguments":args}}));
+    let replies = responses(&run_mcp_in(&project, Some(&home), &calls));
+    assert_eq!(replies[0]["result"]["structuredContent"], health);
+    assert_eq!(replies[1]["result"]["isError"], true);
+    assert_eq!(
+        serde_json::from_str::<Value>(replies[1]["result"]["content"][0]["text"].as_str().unwrap())
+            .unwrap()["error"],
+        {
+            let mut expected = error["error"].clone();
+            expected["source"] = json!("lwc");
+            expected
+        }
+    );
+    assert_eq!(replies[2]["result"]["structuredContent"], checked["health"]);
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lwc"))
+        .current_dir(&project)
+        .env("HOME", &home)
+        .env_remove("LWC_PROJECT_ROOT")
+        .args(["agent", "hook", "--agent", "pi", "--event", "session_start"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(
+        child.stdin.take().unwrap(),
+        "{}",
+        json!({"source":"startup","cwd":project})
+    )
+    .unwrap();
+    let hook = parse(child.wait_with_output().unwrap());
+    let line = hook["additionalContext"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .find_map(|l| l.strip_prefix("LWC_READINESS "))
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(line).unwrap()["code_graph"]["health"],
+        health
+    );
+
+    // A drained queue alone does not certify the interrupted build.
+    conn.execute("DELETE FROM unresolved_refs", []).unwrap();
+    assert!(
+        !cli(&["cg", "--require-complete", "status"])
+            .status
+            .success()
+    );
+    conn.execute("UPDATE project_metadata SET value='complete'", [])
+        .unwrap();
+    let recovered = parse(cli(&["cg", "--require-complete", "status"]));
+    assert_eq!(recovered["health"]["state"], "ready");
+    assert!(recovered["health"]["last_successful_refresh"].is_string());
+    conn.execute("INSERT INTO unresolved_refs VALUES ('failed')", [])
+        .unwrap();
+    assert!(
+        !cli(&["cg", "--require-complete", "status"])
+            .status
+            .success()
+    );
 }

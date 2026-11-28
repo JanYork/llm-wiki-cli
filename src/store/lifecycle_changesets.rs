@@ -140,6 +140,9 @@ fn hook_database_uri(database: &Path, query: &str) -> Result<String> {
     } else {
         raw
     };
+    #[cfg(not(windows))]
+    let mut normalized = raw.to_owned();
+    #[cfg(windows)]
     let mut normalized = raw.replace('\\', "/");
     if normalized.starts_with("//") {
         return Err(store_hook_unavailable());
@@ -159,7 +162,29 @@ fn hook_database_uri(database: &Path, query: &str) -> Result<String> {
     Ok(format!("file:{encoded}?mode=ro&{query}"))
 }
 
-fn open_hook_connection(database: &Path, query: &str, timeout: Duration) -> Result<Connection> {
+fn snapshot_uri_options(database: &Path) -> Result<&'static str> {
+    hook_regular_file_size(database, false)?;
+
+    let wal = hook_sidecar_path(database, "-wal");
+    let shm = hook_sidecar_path(database, "-shm");
+    let wal_size = hook_regular_file_size(&wal, true)?;
+    let shm_size = hook_regular_file_size(&shm, true)?;
+    match wal_size {
+        None | Some(0) if hook_read_prefix::<20>(database)?[18] != 2 => {
+            // Rollback-journal databases use SQLite's ordinary shared reader lock.
+            Ok("")
+        }
+        None | Some(0) => Ok("immutable=1"),
+        Some(wal_size) => {
+            let shm_size = shm_size.ok_or_else(store_hook_unavailable)?;
+            validate_hook_wal_index(&wal, wal_size, &shm, shm_size)?;
+            Ok("readonly_shm=1")
+        }
+    }
+}
+
+pub(crate) fn open_snapshot_connection(database: &Path, timeout: Duration) -> Result<Connection> {
+    let query = snapshot_uri_options(database)?;
     let uri = hook_database_uri(database, query)?;
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
         | OpenFlags::SQLITE_OPEN_URI
@@ -167,7 +192,6 @@ fn open_hook_connection(database: &Path, query: &str, timeout: Duration) -> Resu
     let connection =
         Connection::open_with_flags(uri, flags).map_err(|_| store_hook_unavailable())?;
     configure_read_only_connection(&connection, timeout).map_err(|_| store_hook_unavailable())?;
-    prepare_store_read_only(&connection).map_err(|_| store_hook_unavailable())?;
     Ok(connection)
 }
 
@@ -305,21 +329,9 @@ impl Store {
     ) -> Result<Self> {
         let scope = scope.into();
         let database = database.as_ref().to_path_buf();
-        hook_regular_file_size(&database, false)?;
-
-        let wal = hook_sidecar_path(&database, "-wal");
-        let shm = hook_sidecar_path(&database, "-shm");
-        let wal_size = hook_regular_file_size(&wal, true)?;
-        let shm_size = hook_regular_file_size(&shm, true)?;
-        let connection = match wal_size {
-            None | Some(0) => open_hook_connection(&database, "immutable=1", timeout)?,
-            Some(wal_size) => {
-                let shm_size = shm_size.ok_or_else(store_hook_unavailable)?;
-                validate_hook_wal_index(&wal, wal_size, &shm, shm_size)?;
-                open_hook_connection(&database, "readonly_shm=1", timeout)?
-            }
-        };
-
+        let connection =
+            open_snapshot_connection(&database, timeout).map_err(|_| store_hook_unavailable())?;
+        prepare_store_read_only(&connection).map_err(|_| store_hook_unavailable())?;
         Ok(Self {
             scope,
             database,

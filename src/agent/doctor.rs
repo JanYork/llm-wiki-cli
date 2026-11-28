@@ -59,8 +59,8 @@ fn doctor_for_store(
         || checkout_store.clone(),
         |path| StorePath::new(Scope::Project, path.clone()),
     );
-    let cg = codegraph::status(&checkout_store)?;
-    let mut value = readiness_for_store(None, None, &wiki, Some(&cg))?;
+    let cg = codegraph::status_at(&checkout_store, cwd, None)?;
+    let mut value = readiness_for_store(cwd, None, None, &wiki, Some(&cg))?;
     value["access"] = json!({
         "observed_entry": if client == "mcp" { "lwc_inspect" } else { "cli" },
         "native_tool_visibility": if client == "mcp" { "lwc_inspect observed" } else { "unknown" },

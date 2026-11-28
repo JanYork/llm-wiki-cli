@@ -391,7 +391,7 @@ fn prompt_readiness(
         value["code_graph"] = match store
             .as_ref()
             .ok_or_else(|| AppError::new("store_path_unavailable", "store path is unavailable"))
-            .and_then(codegraph::status)
+            .and_then(|store| codegraph::status_at(store, cwd, None))
         {
             Ok(status) => {
                 let runtime_installed = status["installed"].as_bool().unwrap_or(false);
@@ -399,7 +399,7 @@ fn prompt_readiness(
                 json!({
                     "runtime_installed": runtime_installed,
                     "runtime_health": status["runtime_health"],
-                    "owner": status["owner"], "checkout": status["checkout"], "index": status["index"], "freshness": status["freshness"], "coverage": status["coverage"],
+                    "owner": status["owner"], "checkout": status["checkout"], "index": status["index"], "freshness": status["freshness"], "coverage": status["coverage"], "health": status["health"],
                     "initialized": initialized,
                     "ready": runtime_installed && initialized,
                     "requires_consent": !initialized,
@@ -718,10 +718,11 @@ fn readiness_until(
 ) -> Result<Value> {
     ensure_hook_deadline(deadline)?;
     let store = init_store_path(Scope::Project, cwd)?;
-    readiness_for_store(deadline, context, &store, None)
+    readiness_for_store(cwd, deadline, context, &store, None)
 }
 
 fn readiness_for_store(
+    cwd: &Path,
     deadline: Option<Instant>,
     context: Option<&identity::AgentExecutionContext>,
     store: &StorePath,
@@ -747,7 +748,7 @@ fn readiness_for_store(
     let document_graph_ready = document_graph_projection["status"] == "ready";
     let code_graph = match doctor_graph {
         Some(graph) => graph.clone(),
-        None => codegraph::status(store)?,
+        None => codegraph::status_at(store, cwd, None)?,
     };
     ensure_hook_deadline(deadline)?;
     let code_graph_runtime_installed = code_graph["installed"].as_bool().unwrap_or(false);
@@ -818,7 +819,7 @@ fn readiness_for_store(
         "code_graph": {
             "runtime_installed": code_graph_runtime_installed,
             "runtime_health": code_graph["runtime_health"],
-            "owner": code_graph["owner"], "checkout": code_graph["checkout"], "index": code_graph["index"], "freshness": code_graph["freshness"], "coverage": code_graph["coverage"],
+            "owner": code_graph["owner"], "checkout": code_graph["checkout"], "index": code_graph["index"], "freshness": code_graph["freshness"], "coverage": code_graph["coverage"], "health": code_graph["health"],
             "initialized": code_graph_initialized,
             "ready": code_graph_ready,
             "requires_consent": code_graph_needs_consent,

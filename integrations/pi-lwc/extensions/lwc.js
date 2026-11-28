@@ -198,6 +198,7 @@ export default function (pi) {
       command: Type.String(),
       arguments: Type.Optional(Type.Object({}, { additionalProperties: true })),
       requireFresh: Type.Optional(Type.Boolean()),
+      requireComplete: Type.Optional(Type.Boolean()),
       files: Type.Optional(Type.Array(Type.String(), { maxItems: 1000 })),
     }),
     async execute(_toolCallId, params) {

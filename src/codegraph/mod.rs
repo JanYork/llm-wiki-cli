@@ -1,3 +1,6 @@
+mod health;
+pub(crate) use health::require_complete;
+
 use crate::{
     error::{AppError, Result},
     scope::{StorePath, global_lwc_root},
@@ -34,7 +37,16 @@ struct RuntimeManifest {
 }
 
 pub fn status(store: &StorePath) -> Result<Value> {
+    status_at(store, store.path.parent().unwrap().parent().unwrap(), None)
+}
+
+pub(crate) fn status_at(
+    store: &StorePath,
+    source: &Path,
+    preflight: Option<Value>,
+) -> Result<Value> {
     let paths = Paths::new(store)?;
+    let health = preflight.unwrap_or_else(|| health::observe(&paths, source));
     let runtime = runtime_state(&paths);
     Ok(json!({
         "scope": "project",
@@ -43,7 +55,8 @@ pub fn status(store: &StorePath) -> Result<Value> {
         "checkout": paths.project,
         "executable": runtime.binary,
         "freshness": "unknown",
-        "coverage": "unknown",
+        "coverage": health["relationship_completeness"],
+        "health": health,
         "installed": runtime.binary.is_some(),
         "runtime_health": runtime.health,
         "initialized": validate_index(&paths).is_ok(),
@@ -145,7 +158,63 @@ pub fn run(store: &StorePath, args: &[OsString]) -> Result<Value> {
             forwarded.push(OsString::from("--force"));
         }
     }
+    if name == "sync" && paths.external.is_none() && paths.index.exists() {
+        validate_index(&paths)?;
+        wait_for_sync_lock(&paths.index, Duration::from_secs(2))?;
+        let result = execute(&paths, &forwarded)?;
+        // The native sync suppresses lock-acquisition failures. A writer may
+        // have arrived since preflight, so don't certify an ambiguous success.
+        wait_for_sync_lock(&paths.index, Duration::ZERO)?;
+        return Ok(result);
+    }
     execute(&paths, &forwarded)
+}
+
+// The bundled native CLI can return "up to date" when sync could not acquire
+// its file lock. Wait only for release; the writer owns the lock file.
+fn wait_for_sync_lock(index: &Path, budget: Duration) -> Result<()> {
+    let lock = index.join("codegraph.lock");
+    let deadline = Instant::now() + budget;
+    let mut delay = Duration::from_millis(25);
+    loop {
+        match fs::symlink_metadata(&lock) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+            Ok(_) => (),
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(AppError::new(
+                "codegraph_writer_busy",
+                "CodeGraph writer lock is still present; retry sync after the writer releases it",
+            )
+            .with_details(json!({"retryable":true, "lock":lock})));
+        }
+        std::thread::sleep(delay.min(remaining));
+        delay = (delay * 2).min(Duration::from_millis(400));
+    }
+}
+
+pub(crate) fn relationship_query(command: &str) -> bool {
+    matches!(command, "callers" | "callees" | "impact" | "affected")
+}
+
+pub(crate) fn query_health(
+    store: &StorePath,
+    source: &Path,
+    files: &[PathBuf],
+    require_fresh: bool,
+) -> Result<Value> {
+    if files.is_empty() {
+        if require_fresh {
+            return Err(AppError::new(
+                "invalid_input",
+                "file freshness requires at least one named file",
+            ));
+        }
+        return Ok(health::observe(&Paths::new(store)?, source));
+    }
+    Ok(check_files(store, source, files, require_fresh)?["health"].take())
 }
 
 fn serve_mcp(paths: &Paths, args: &[OsString]) -> Result<Value> {
@@ -1140,7 +1209,12 @@ pub fn configure(store: &StorePath, executable: Option<&Path>) -> Result<Value> 
 }
 
 /// This is evidence for named files, not a completeness claim about call edges.
-pub fn check_files(store: &StorePath, files: &[PathBuf], require_fresh: bool) -> Result<Value> {
+pub fn check_files(
+    store: &StorePath,
+    source: &Path,
+    files: &[PathBuf],
+    require_fresh: bool,
+) -> Result<Value> {
     let paths = Paths::new(store)?;
     let project = fs::canonicalize(&paths.project)?;
     let database = paths.index.join("codegraph.db");
@@ -1150,9 +1224,8 @@ pub fn check_files(store: &StorePath, files: &[PathBuf], require_fresh: bool) ->
             "at most 1000 files can be checked per request",
         ));
     }
-    let conn = validate_index(&paths).and_then(|_| {
-        Connection::open_with_flags(&database, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(Into::into)
-    });
+    let conn = validate_index(&paths)
+        .and_then(|_| crate::store::open_snapshot_connection(&database, Duration::ZERO));
     let index_state = match &conn {
         Err(error) if error.code == "codegraph_index_missing" => "index_missing",
         Err(_) => "index_unreadable",
@@ -1169,6 +1242,14 @@ pub fn check_files(store: &StorePath, files: &[PathBuf], require_fresh: bool) ->
             Err(_) => "unsupported_index",
         },
     };
+    let mut health = health::observe(&paths, source);
+    let mismatch = health["degradation_reasons"]
+        .as_array()
+        .is_some_and(|reasons| {
+            reasons
+                .iter()
+                .any(|reason| reason == "source_checkout_mismatch")
+        });
     let mut checks = Vec::new();
     for file in files {
         let file = project_relative_path(&paths, file)?;
@@ -1184,6 +1265,10 @@ pub fn check_files(store: &StorePath, files: &[PathBuf], require_fresh: bool) ->
             }
         }
         let name = relative.to_string_lossy().replace('\\', "/");
+        if mismatch {
+            checks.push(json!({"file":name, "state":"source_checkout_mismatch", "indexed_hash":null, "current_hash":null}));
+            continue;
+        }
         let indexed = if index_state == "ready" {
             use rusqlite::OptionalExtension;
             conn.as_ref()
@@ -1210,8 +1295,9 @@ pub fn check_files(store: &StorePath, files: &[PathBuf], require_fresh: bool) ->
         checks.push(json!({"file":name,"state":state,"indexed_hash":indexed.ok().flatten(),"current_hash":current.ok()}));
     }
     let fresh = !checks.is_empty() && checks.iter().all(|check| check["state"] == "fresh");
-    let result = json!({"checkout": project, "index": paths.index, "files": checks, "fresh": fresh,
-        "coverage": "explicit_files_only", "relationship_completeness": "unknown", "indexed_commit":null, "hash_algorithm":"sha256",
+    health::add_file_coverage(&mut health, &checks);
+    let result = json!({"health":health, "checkout": project, "index": paths.index, "files": checks, "fresh": fresh,
+        "coverage": "explicit_files_only", "relationship_completeness": health["relationship_completeness"], "indexed_commit":null, "hash_algorithm":"sha256",
         "checked_at": chrono::Utc::now().to_rfc3339()});
     if require_fresh && !fresh {
         return Err(AppError::new(
@@ -1298,6 +1384,23 @@ pub(crate) fn query_identity(project: &Path) -> Result<(PathBuf, PathBuf)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_writer_backoff_preserves_lock_and_recovers_after_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("codegraph.lock");
+        fs::write(&lock, "original owner").unwrap();
+        let error = wait_for_sync_lock(dir.path(), Duration::from_millis(5)).unwrap_err();
+        assert_eq!(error.code, "codegraph_writer_busy");
+        assert_eq!(fs::read_to_string(&lock).unwrap(), "original owner");
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            fs::remove_file(lock).unwrap();
+        });
+        wait_for_sync_lock(dir.path(), Duration::from_secs(2)).unwrap();
+        release.join().unwrap();
+    }
+
     use std::collections::BTreeSet;
 
     fn runtime_fixture(temp: &tempfile::TempDir) -> Paths {

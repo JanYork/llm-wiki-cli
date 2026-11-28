@@ -43,6 +43,8 @@ struct CodeGraphArgs {
     #[serde(default)]
     require_fresh: bool,
     #[serde(default)]
+    require_complete: bool,
+    #[serde(default)]
     files: Vec<PathBuf>,
     project_path: String,
     #[serde(default)]
@@ -540,6 +542,7 @@ fn call_tool_dispatch(
                     match call_codegraph(
                         CodeGraphArgs {
                             require_fresh: false,
+                            require_complete: false,
                             files: Vec::new(),
                             command: command.into(),
                             project_path: project_path.to_string_lossy().into(),
@@ -593,25 +596,75 @@ fn call_codegraph(
     let project = validate_project_path(&args.project_path, workspace)
         .map_err(|(code, message)| AppError::new(code, message))?;
     if args.command == "schema" {
+        if args.require_complete || args.require_fresh || !args.files.is_empty() {
+            return Err(AppError::new(
+                "invalid_arguments",
+                "schema does not query the index",
+            ));
+        }
         let schema = codegraph_tools(&project)?;
         return Ok(
             json!({"content": [{"type":"text", "text":serde_json::to_string(&schema).unwrap()}], "structuredContent":schema}),
         );
     }
-    if args.require_fresh {
-        if args.files.is_empty() {
+    let name = args
+        .command
+        .strip_prefix("codegraph_")
+        .unwrap_or(&args.command);
+    let store = crate::scope::StorePath::new(Scope::Project, project.join(".lwc/wiki.db"));
+    let report = codegraph::relationship_query(name)
+        || matches!(name, "health" | "status")
+        || args.require_complete
+        || args.require_fresh
+        || !args.files.is_empty();
+    let health = if report {
+        if args.require_fresh && args.files.is_empty() {
             return Err(AppError::new(
                 "invalid_arguments",
-                "requireFresh requires files; it proves named file contents only",
+                "requireFresh requires files",
             ));
         }
-        let store = crate::scope::StorePath::new(Scope::Project, project.join(".lwc/wiki.db"));
-        codegraph::check_files(&store, &args.files, true)?;
+        let health = codegraph::query_health(&store, &project, &args.files, args.require_fresh)?;
+        if args.require_complete {
+            codegraph::require_complete(&health)?;
+        }
+        Some(health)
+    } else {
+        None
+    };
+    if args.command == "health" {
+        return Ok(
+            json!({"content":[{"type":"text","text":health.as_ref().unwrap().to_string()}],
+            "structuredContent":health}),
+        );
     }
     let tool = normalize_codegraph_tool(&args.command)?;
     let mut arguments = args.arguments;
     arguments.insert("projectPath".into(), json!(project));
-    codegraph_request(client, &project, &tool, Value::Object(arguments))
+    let mut result = codegraph_request(client, &project, &tool, Value::Object(arguments))?;
+    if let Some(health) = health {
+        let invalid = || {
+            AppError::new(
+                "codegraph_mcp_invalid_response",
+                "expected MCP content and object metadata",
+            )
+        };
+        result
+            .get_mut("content")
+            .and_then(Value::as_array_mut)
+            .ok_or_else(invalid)?
+            .push(json!({"type":"text","text":format!("LWC_CODEGRAPH_HEALTH {health}")}));
+        let metadata = result
+            .as_object_mut()
+            .ok_or_else(invalid)?
+            .entry("_meta")
+            .or_insert_with(|| json!({}));
+        metadata
+            .as_object_mut()
+            .ok_or_else(invalid)?
+            .insert("lwc/health".into(), health);
+    }
+    Ok(result)
 }
 
 fn normalize_codegraph_tool(command: &str) -> Result<String> {
@@ -944,11 +997,12 @@ fn codegraph_tool_with_schema(project: &Path, client: &mut Option<CodeGraphClien
                 let mut schema = native["inputSchema"].clone();
                 if let Some(required) = schema["required"].as_array_mut() { required.retain(|v| v != "projectPath"); }
                 if let Some(props) = schema["properties"].as_object_mut() { props.remove("projectPath"); }
-                Some(json!({"type":"object", "properties":{"command":{"enum":[command, name]}, "arguments":schema, "projectPath":{"type":"string"}, "requireFresh":{"type":"boolean"}, "files":{"type":"array","items":{"type":"string"}}}, "required":["command","arguments","projectPath"], "additionalProperties":false, "description":native["description"]}))
+                Some(json!({"type":"object", "properties":{"command":{"enum":[command, name]}, "arguments":schema, "projectPath":{"type":"string"}, "requireFresh":{"type":"boolean"}, "requireComplete":{"type":"boolean"}, "files":{"type":"array","items":{"type":"string"}}}, "required":["command","arguments","projectPath"], "additionalProperties":false, "description":native["description"]}))
             }).collect();
             if !branches.is_empty() {
                 let mut branches = branches;
                 branches.push(json!({"type":"object","properties":{"command":{"const":"schema"},"projectPath":{"type":"string"},"arguments":{"type":"object"}},"required":["command","projectPath"],"additionalProperties":false}));
+                branches.push(json!({"type":"object","properties":{"command":{"const":"health"},"requireComplete":{"type":"boolean"},"requireFresh":{"type":"boolean"},"files":{"type":"array","items":{"type":"string"}},"projectPath":{"type":"string"},"arguments":{"type":"object"}},"required":["command","projectPath"],"additionalProperties":false}));
                 tool["inputSchema"] = json!({"type":"object", "oneOf":branches});
             }
         }
@@ -1363,15 +1417,15 @@ fn explore_tool() -> Value {
 fn codegraph_tool() -> Value {
     json!({
         "name": "lwc_codegraph",
-        "description": "Call one read-only project CodeGraph tool. Use node/search/callers/callees for precise questions and explore only for broad flows. The CodeGraph CallToolResult is returned unchanged.",
+        "description": "Call one read-only project CodeGraph tool. Use node/search/callers/callees for precise questions and explore only for broad flows. Read health for index-build and named-file evidence. Relationship and status results include LWC health alongside native content.",
         "inputSchema": {
             "type": "object",
             "additionalProperties": false,
             "properties": {
-                "command": {"type": "string", "enum": ["search","callers","callees","impact","node","explore","status","files","schema","codegraph_search","codegraph_callers","codegraph_callees","codegraph_impact","codegraph_node","codegraph_explore","codegraph_status","codegraph_files"]},
+                "command": {"type": "string", "enum": ["search","callers","callees","impact","node","explore","status","files","health","schema","codegraph_search","codegraph_callers","codegraph_callees","codegraph_impact","codegraph_node","codegraph_explore","codegraph_status","codegraph_files"]},
                 "arguments": {"type": "object"},
                 "projectPath": {"type": "string", "maxLength": 4096},
-                "requireFresh":{"type":"boolean"}, "files":{"type":"array","items":{"type":"string"}}
+                "requireFresh":{"type":"boolean"}, "requireComplete":{"type":"boolean"}, "files":{"type":"array","items":{"type":"string"}}
             },
             "required": ["command", "projectPath"]
         },

@@ -231,21 +231,25 @@ fn run(mut cli: Cli) -> Result<Value> {
             crate::update::run_checker();
             Ok(Value::Null)
         }
-        Command::Cg { command, require_fresh, files } => {
+        Command::Cg { command, require_fresh, require_complete, files } => {
             changeset::reject_selector(selected_changeset.as_deref(), "cg")?;
             ensure_scope_supported(cli.scope, false, "cg")?;
             let store_path = init_store_path(cli.scope, &cwd)?;
-            if require_fresh {
-                if files.is_empty() { return Err(AppError::new("invalid_input", "--require-fresh requires at least one --file; repository-wide completeness cannot be inferred")); }
-                codegraph::check_files(&store_path,&files,true)?;
-            }
+            let relation = matches!(&command, CgCommand::Run(args) if args.first().and_then(|v| v.to_str()).is_some_and(codegraph::relationship_query));
+            let inspect = matches!(&command, CgCommand::Inspect);
+            let health = if require_complete || require_fresh || !files.is_empty() || relation || inspect {
+                let health = codegraph::query_health(&store_path, &cwd, &files, require_fresh)?;
+                if require_complete { codegraph::require_complete(&health)?; }
+                if relation || inspect { eprintln!("LWC_CODEGRAPH_HEALTH {health}"); }
+                Some(health)
+            } else { None };
             match command {
                 CgCommand::Configure { executable, bundled: _ } => codegraph::configure(&store_path, executable.as_deref()),
                 CgCommand::Tools => crate::mcp::codegraph_tools(store_path.path.parent().unwrap().parent().unwrap()),
                 CgCommand::Inspect => codegraph::run(&store_path, &[OsString::from("status")]),
-                CgCommand::Check { files, require_fresh } => codegraph::check_files(&store_path, &files, require_fresh),
+                CgCommand::Check { files, require_fresh } => codegraph::check_files(&store_path, &cwd, &files, require_fresh),
                 CgCommand::Init { verbose } => codegraph::init(&store_path, verbose),
-                CgCommand::Status => codegraph::status(&store_path),
+                CgCommand::Status => codegraph::status_at(&store_path, &cwd, health),
                 CgCommand::Run(args) => codegraph::run(&store_path, &args),
             }
         }

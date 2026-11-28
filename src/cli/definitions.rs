@@ -245,8 +245,10 @@ enum Command {
     Cg {
         /// Fail closed unless every named file matches its indexed content hash.
         #[arg(long)] require_fresh: bool,
-        /// Files whose indexed content must match before a query (repeatable).
-        #[arg(long="file", requires="require_fresh")] files: Vec<PathBuf>,
+        /// Require a complete native index build with no known unresolved references.
+        #[arg(long)] require_complete: bool,
+        /// Include SHA-256 evidence for these files (repeatable).
+        #[arg(long="file")] files: Vec<PathBuf>,
         #[command(subcommand)]
         command: CgCommand,
     },
@@ -604,7 +606,7 @@ enum SpaceCommand {
 }
 
 #[derive(Subcommand)]
-#[command(disable_help_subcommand = true, after_help = "Native commands (output is not wrapped): query, node, callers, callees, impact, affected, explore, files, sync, index, help. Use lwc cg help COMMAND for the selected runtime contract. Use lwc cg tools for native MCP schemas. Status is LWC routing metadata; lwc cg inspect returns native statistics.")]
+#[command(disable_help_subcommand = true, after_help = "Native commands (output is not wrapped): query, node, callers, callees, impact, affected, explore, files, sync, index, help. Use lwc cg help COMMAND for the selected runtime contract. Use lwc cg tools for native MCP schemas. Relationship queries emit LWC_CODEGRAPH_HEALTH on stderr. Status includes index health; lwc cg inspect returns native statistics.")]
 enum CgCommand {
     /// Select one runtime/index owner for this checkout; never installs or reindexes.
     Configure { #[arg(long, conflicts_with="bundled", required_unless_present="bundled")] executable: Option<PathBuf>, #[arg(long)] bundled: bool },

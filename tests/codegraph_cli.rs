@@ -578,3 +578,124 @@ fn cg_rejects_global_lifecycle_and_external_paths() {
         );
     }
 }
+
+#[test]
+#[ignore = "set LWC_TEST_NATIVE_CODEGRAPH to the pinned native executable on the verification host"]
+fn native_partial_index_keeps_four_go_definitions_navigable() {
+    let native = std::env::var_os("LWC_TEST_NATIVE_CODEGRAPH").expect("native fixture executable");
+    let native = std::fs::canonicalize(native).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    let home = temp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&project).unwrap();
+    let files = [
+        ("host/main.go", "HostEntry"),
+        ("product/assembly.go", "ProductAssembly"),
+        ("gateway/assembly.go", "GatewayAssembly"),
+        ("system/main.go", "SystemEntry"),
+    ];
+    for (file, name) in files {
+        let path = project.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            path,
+            format!("package fixture\nfunc {name}() int {{ return 17 }}\n"),
+        )
+        .unwrap();
+    }
+    let cg = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_lwc"))
+            .current_dir(&project)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env_remove("LWC_PROJECT_ROOT")
+            .env("LWC_CODEGRAPH_BINARY", &native)
+            .arg("cg")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let init = cg(&["init"]);
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let db = rusqlite::Connection::open(project.join(".lwc/codegraph/codegraph.db")).unwrap();
+    db.execute_batch(
+        "BEGIN;
+        UPDATE project_metadata SET value='indexing' WHERE key='index_state';
+        WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<875)
+        INSERT INTO unresolved_refs(from_node_id,reference_name,reference_kind,line,col)
+        SELECT (SELECT id FROM nodes LIMIT 1), 'Missing' || n, 'calls', 1, 0 FROM seq;
+        COMMIT;",
+    )
+    .unwrap();
+    drop(db);
+    for (file, name) in files {
+        let output = cg(&["--require-fresh", "--file", file, "node", name]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains(file) && text.contains(name), "{text}");
+    }
+    let relation = cg(&["callers", "HostEntry"]);
+    assert!(relation.status.success());
+    let notes = String::from_utf8(relation.stderr).unwrap();
+    let note = notes
+        .lines()
+        .find_map(|line| line.strip_prefix("LWC_CODEGRAPH_HEALTH "))
+        .unwrap();
+    let health: Value = serde_json::from_str(note).unwrap();
+    assert_eq!(health["state"], "degraded");
+    assert_eq!(health["pending_references"], 875);
+    assert!(
+        !cg(&["--require-complete", "impact", "HostEntry"])
+            .status
+            .success()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn bundled_sync_reports_contended_writer_and_runs_after_release() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    let home = temp.path().join("home");
+    let index = project.join(".lwc/codegraph");
+    fs::create_dir_all(&index).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    fs::write(index.join("codegraph.db"), []).unwrap();
+    let fake = temp.path().join("native");
+    fs::write(&fake, "#!/bin/sh\nprintf 'native sync\\n'\n").unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let sync = || {
+        Command::new(env!("CARGO_BIN_EXE_lwc"))
+            .current_dir(&project)
+            .env("HOME", &home)
+            .env_remove("LWC_PROJECT_ROOT")
+            .env("LWC_CODEGRAPH_BINARY", &fake)
+            .args(["cg", "sync"])
+            .output()
+            .unwrap()
+    };
+    let lock = index.join("codegraph.lock");
+    fs::write(&lock, "fixture owner").unwrap();
+    let busy = sync();
+    assert!(!busy.status.success());
+    assert!(busy.stdout.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&busy.stderr).unwrap()["error"]["code"],
+        "codegraph_writer_busy"
+    );
+    assert_eq!(fs::read_to_string(&lock).unwrap(), "fixture owner");
+    fs::remove_file(lock).unwrap();
+    let recovered = sync();
+    assert!(recovered.status.success());
+    assert_eq!(recovered.stdout, b"native sync\n");
+}

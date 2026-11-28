@@ -532,3 +532,46 @@ fn doctor_distinguishes_root_external_and_nested_worktree_versions() {
     );
     assert!(!external.join(".lwc").exists());
 }
+
+#[test]
+fn nested_git_root_cannot_certify_parent_graph_coverage() {
+    let w = World::new();
+    w.init();
+    let nested = w.project.join("nested");
+    fs::create_dir_all(&nested).unwrap();
+    assert!(
+        Command::new("git")
+            .current_dir(&nested)
+            .args(["init", "-q"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::create_dir_all(w.project.join(".lwc/codegraph")).unwrap();
+    let db = rusqlite::Connection::open(w.project.join(".lwc/codegraph/codegraph.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE project_metadata(key TEXT,value TEXT,updated_at INTEGER);
+        INSERT INTO project_metadata VALUES ('index_state','complete',1000);
+        CREATE TABLE unresolved_refs(status TEXT);",
+    )
+    .unwrap();
+    let strict = Command::new(env!("CARGO_BIN_EXE_lwc"))
+        .current_dir(&nested)
+        .env("HOME", &w.home)
+        .env_remove("LWC_PROJECT_ROOT")
+        .args(["cg", "--require-complete", "status"])
+        .output()
+        .unwrap();
+    assert!(!strict.status.success());
+    let error: Value = serde_json::from_slice(&strict.stderr).unwrap();
+    assert_eq!(error["error"]["code"], "codegraph_completeness_unproven");
+    let health = &error["error"]["details"];
+    assert_eq!(health["pending_references"], 0);
+    assert!(
+        health["degradation_reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("source_checkout_mismatch"))
+    );
+    assert_ne!(health["git_root"], health["index_checkout"]);
+}
