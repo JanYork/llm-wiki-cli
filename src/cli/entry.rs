@@ -3,7 +3,8 @@ pub fn main() {
     let passive = matches!(&cli.command,
         Command::Doctor { .. } | Command::Storage { .. } |
         Command::Agent { command: AgentCommand::Hook { .. } } |
-        Command::Cloud { .. } | Command::Recovery { .. });
+        Command::Cloud { .. } | Command::Recovery { .. })
+        || matches!(&cli.command, Command::Receipt { command } if !command.is_write());
     let selected_space = if passive {
         None
     } else {

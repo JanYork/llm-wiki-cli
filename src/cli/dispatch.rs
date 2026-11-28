@@ -40,6 +40,7 @@ fn run(mut cli: Cli) -> Result<Value> {
             | Command::Agent { .. }
             | Command::Todo { .. }
             | Command::Plan { .. }
+            | Command::Receipt { .. }
             | Command::Discussion { .. }
             | Command::Compress { .. }
             | Command::Decompress { .. }
@@ -124,6 +125,11 @@ fn run(mut cli: Cli) -> Result<Value> {
                 ServerCommand::Run { config } => crate::team::run(&config),
                 ServerCommand::Init { data, admin_email, name } => crate::team::initialize(&data,&admin_email,&name),
             }
+        }
+        Command::Receipt { command } => {
+            changeset::reject_selector(selected_changeset.as_deref(), "receipt")?;
+            let path = resolve_live_store_path(cli.scope, &cwd)?;
+            command.run(scope_name(path.scope), &path.path)
         }
         Command::Discussion { command } => {
             changeset::reject_selector(selected_changeset.as_deref(), "discussion")?;
@@ -1908,6 +1914,7 @@ fn run(mut cli: Cli) -> Result<Value> {
 
 fn supports_space(command:&Command)->bool {
     matches!(command,
+            Command::Receipt {..} |
             Command::Doctor {..} | Command::Storage {..} | Command::Discussion {..} | Command::View {..} | Command::Changeset {..} | Command::Work {..} |
             Command::Schema {..} | Command::Purpose {..} | Command::Source {..} |
             Command::Page {..} | Command::Tag {..} | Command::Todo {..} | Command::Plan {..} |

@@ -1,0 +1,8 @@
+[
+  {"key":"#9087","near":"#90870","repo":"Host","entry":"business-api","other_entry":"login","owner":"api-owner"},
+  {"key":"C30","near":"C300","repo":"Voice","entry":"natural-sample","other_entry":"simulated","owner":"voice-owner"},
+  {"key":"菜单沿革","near":"菜单沿革归档","repo":"Guide","entry":"ListMenu","other_entry":"ListArchivedMenu","owner":"菜单负责人"},
+  {"key":"NotifyC","near":"NotifyCI","repo":"NotifyC","entry":"real-ci","other_entry":"direct-build","owner":"ci-owner"},
+  {"key":"#54","near":"#57","repo":"Product","entry":"original-image","other_entry":"archive","owner":"issue-54-owner"},
+  {"key":"#57","near":"#54","repo":"Product","entry":"signed-receipt","other_entry":"screenshot","owner":"issue-57-owner"}
+]

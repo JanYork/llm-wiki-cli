@@ -199,6 +199,8 @@ enum Command {
     Server { #[command(subcommand)] command: ServerCommand },
     /// Read history or prepare/resolve/apply a permission-checked compensating recovery.
     Recovery { #[arg(long)] server:String, #[arg(long)] json:String },
+    /// Record and resolve versioned evidence metadata and read scoped handoffs.
+    Receipt { #[command(subcommand)] command: crate::store::receipt::Command },
     /// Persist opt-in discussion Q/A in SQLite.
     Discussion { #[command(subcommand)] command: DiscussionCommand },
     /// Inspect the resolved project, checkout, capability and index state without writes.

@@ -26,3 +26,5 @@ include!("replica_policy.rs");
 include!("tests.rs");
 
 include!("discussion.rs");
+
+pub(crate) mod receipt;

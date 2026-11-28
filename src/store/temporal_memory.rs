@@ -326,6 +326,9 @@ fn invalid_memory_capsule(message: impl Into<String>) -> AppError {
 
 impl Store {
     pub fn remember(&mut self, mut input: MemoryEventInput) -> Result<Value> {
+        if input.event_type == receipt::EVENT_TYPE {
+            return Err(invalid_memory_capsule("use receipt record for receipt metadata"));
+        }
         let settings = config::resolve_memory(&self.scope, &self.database)?;
         if settings.setting == config::MemorySetting::Disabled {
             return Err(AppError::new(
@@ -387,47 +390,8 @@ impl Store {
             None => recorded_at.clone(),
         };
         let logical_bytes = memory_logical_bytes(&input)?;
-        tx.execute(
-            "INSERT INTO memory_events(
-                id, request_id, fingerprint, event_type, context,
-                occurred_at, recorded_at, valid_from, valid_until, pinned, logical_bytes
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            params![
-                &event_id,
-                &input.request_id,
-                &fingerprint,
-                &input.event_type,
-                &input.context,
-                &occurred_at,
-                &recorded_at,
-                &input.valid_from,
-                &input.valid_to,
-                i64::from(input.pinned),
-                logical_bytes,
-            ],
-        )?;
-        insert_memory_fragments(&tx, &event_id, &input)?;
-        insert_memory_changes(&tx, &event_id, &input.changes)?;
-        insert_memory_evidence(&tx, &event_id, &input.evidence)?;
-        insert_memory_relations(&tx, &event_id, &input.relations)?;
-        index_memory_event(&tx, &event_id, &input)?;
-        tx.execute(
-            "UPDATE memory_state
-             SET record_attempts = record_attempts + 1,
-                 inserted_events = inserted_events + 1,
-                 event_count = event_count + 1,
-                 logical_bytes = logical_bytes + ?1
-             WHERE id = 1",
-            [logical_bytes],
-        )?;
-        record_operation(
-            &tx,
-            "memory_remember",
-            &event_id,
-            &json!({
-                "logical_bytes": logical_bytes,
-                "request_id_present": input.request_id.is_some(),
-            }),
+        insert_memory_record(
+            &tx, &input, &event_id, &recorded_at, &occurred_at, &fingerprint, logical_bytes,
         )?;
         let event = load_memory_event(&tx, &event_id)?;
         let retention = enforce_memory_retention(
@@ -460,6 +424,55 @@ impl Store {
             "hints": hints,
         }))
     }
+}
+
+fn insert_memory_record(
+    tx: &Transaction<'_>, input: &MemoryEventInput, event_id: &str, recorded_at: &str,
+    occurred_at: &str, fingerprint: &str, logical_bytes: i64,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO memory_events(
+            id, request_id, fingerprint, event_type, context,
+            occurred_at, recorded_at, valid_from, valid_until, pinned, logical_bytes
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![
+            event_id,
+            &input.request_id,
+            fingerprint,
+            &input.event_type,
+            &input.context,
+            occurred_at,
+            recorded_at,
+            &input.valid_from,
+            &input.valid_to,
+            i64::from(input.pinned),
+            logical_bytes,
+        ],
+    )?;
+    insert_memory_fragments(tx, event_id, input)?;
+    insert_memory_changes(tx, event_id, &input.changes)?;
+    insert_memory_evidence(tx, event_id, &input.evidence)?;
+    insert_memory_relations(tx, event_id, &input.relations)?;
+    index_memory_event(tx, event_id, input)?;
+    tx.execute(
+        "UPDATE memory_state
+         SET record_attempts = record_attempts + 1,
+             inserted_events = inserted_events + 1,
+             event_count = event_count + 1,
+             logical_bytes = logical_bytes + ?1
+         WHERE id = 1",
+        [logical_bytes],
+    )?;
+    record_operation(
+        tx,
+        "memory_remember",
+        event_id,
+        &json!({
+            "logical_bytes": logical_bytes,
+            "request_id_present": input.request_id.is_some(),
+        }),
+    )?;
+    Ok(())
 }
 
 fn normalize_memory_timestamps(

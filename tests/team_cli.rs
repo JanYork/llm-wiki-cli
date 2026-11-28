@@ -204,6 +204,14 @@ fn team_server_bootstrap_and_http_boundaries() {
             cli(&["--space",space_id,"page","put","local-page","--title","Local page","--file","body.md","--provenance","agent-observed"]);
             let page=cli(&["--space",space_id,"page","show","local-page"]);
             assert_eq!(page["page"]["body"],"Local first CLI memory");
+            let mut evidence=json!({"id":"team-acceptance","version":1,"task":"C30","owner":"release","owner_file":"owners/voice.json",
+                "repo":"Voice","branch":"main","sha":"a".repeat(40),"environment":"TEST","entry":"natural-sample","kind":"acceptance",
+                "at":"2026-11-28T00:00:00Z","state":"pending","result":"awaiting-sample","evidence_id":"opaque-42","evidence_sha256":"b".repeat(64)});
+            let initial=cli(&["--space",space_id,"receipt","record","--json",&evidence.to_string()]);
+            evidence["version"]=json!(2); evidence["supersedes"]=json!([initial["receipt"]["reference"]]);
+            evidence["state"]=json!("verified"); evidence["result"]=json!("15/15");
+            let final_receipt=cli(&["--space",space_id,"receipt","record","--json",&evidence.to_string()]);
+            let receipt_ref=final_receipt["receipt"]["reference"].as_str().unwrap();
             let replica=account.join("spaces").join(space_id);
             let before_record=fs::read(replica.join("replica.json")).unwrap();
             let backup=temp.path().join("before-sync.db");
@@ -275,6 +283,14 @@ fn team_server_bootstrap_and_http_boundaries() {
             assert!(joined_agent.status.success(),"{}",String::from_utf8_lossy(&joined_agent.stderr));
             let read_only:Value=serde_json::from_slice(&joined_agent.stdout).unwrap();assert_eq!(read_only["role"],"viewer");
             assert!(std::path::Path::new(read_only["database"].as_str().unwrap()).components().any(|part|part.as_os_str()=="agents"));
+            let visible=delegated_run(&["--space",space_id,"receipt","show",receipt_ref]);
+            assert!(visible.status.success(),"{}",String::from_utf8_lossy(&visible.stderr));
+            assert_eq!(serde_json::from_slice::<Value>(&visible.stdout).unwrap()["result"],"15/15");
+            assert!(delegated_run(&["--space",space_id,"receipt","show",initial["receipt"]["reference"].as_str().unwrap()]).status.success());
+            evidence["version"]=json!(3); evidence["supersedes"]=json!([receipt_ref]);
+            let forbidden=delegated_run(&["--space",space_id,"receipt","record","--json",&evidence.to_string()]);
+            assert!(!forbidden.status.success());
+            assert!(String::from_utf8_lossy(&forbidden.stderr).contains("replica_permission_denied"));
             let same_home=Command::new(env!("CARGO_BIN_EXE_lwc")).current_dir(temp.path()).env("HOME",&home).env("USERPROFILE",&home).env_remove("LWC_PROJECT_ROOT").env("LWC_TEAM_CREDENTIALS_FILE",&delegated_file).args(["space","join",space_id,"--server",&origin,"--manual"]).output().unwrap();
             assert!(same_home.status.success(),"{}",String::from_utf8_lossy(&same_home.stderr));
             let isolated:Value=serde_json::from_slice(&same_home.stdout).unwrap();

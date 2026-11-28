@@ -4610,7 +4610,7 @@ fn write_peer_request(
     Ok(())
 }
 
-fn wait_child(
+pub(crate) fn wait_child(
     child: &mut std::process::Child,
     timeout: Duration,
     message: &str,
