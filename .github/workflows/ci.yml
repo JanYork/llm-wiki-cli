@@ -90,8 +90,12 @@ jobs:
         run: cargo build --locked --release
 
   windows-codegraph:
-    name: Windows CodeGraph path regression
-    runs-on: windows-2025
+    name: Windows integration tests (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
 
     steps:
@@ -105,5 +109,5 @@ jobs:
         with:
           key: windows-codegraph
 
-      - name: Test Windows paths and multi-worktree workflows
-        run: cargo test --locked --no-fail-fast --test codegraph_cli_windows --test agent_cli_windows --test agent_ux_cli --test worktree_cli --test receipt_cli --test version_matrix_cli
+      - name: Test Windows paths and integration workflows
+        run: cargo test --locked --tests --no-fail-fast

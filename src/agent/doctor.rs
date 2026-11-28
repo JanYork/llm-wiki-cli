@@ -13,7 +13,7 @@ pub(crate) fn doctor(cwd: &Path, context: Option<&str>, verbose: bool) -> Result
         cwd,
         context,
         verbose,
-        scope::init_store_path(Scope::Project, cwd)?,
+        scope::init_store_path(Scope::Project, &cwd.canonicalize()?)?,
         "cli",
     )
 }
