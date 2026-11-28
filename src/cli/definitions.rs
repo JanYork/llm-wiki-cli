@@ -176,6 +176,17 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Inspect task/environment Git versions, receipt references and checkout claims (read-only).
+    VersionMatrix {
+        /// Task matrix JSON. Checkout paths resolve relative to this file.
+        #[arg(long)] manifest: PathBuf,
+        /// Explicitly enable GETs to this Gitea base URL for remote branch rows.
+        #[arg(long)] gitea: Option<String>,
+        /// Authorize sending LWC_GITEA_TOKEN to the selected HTTPS Gitea server.
+        #[arg(long, requires="gitea")] authenticated: bool,
+        /// Authorized public B1 metadata projection, keyed by immutable receipt reference.
+        #[arg(long)] receipt_index: Option<PathBuf>,
+    },
     /// Join and inspect local-first shared spaces.
     Space { #[command(subcommand)] command: SpaceCommand },
     /// Read cloud memory without creating a local replica.

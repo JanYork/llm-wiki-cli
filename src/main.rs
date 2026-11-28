@@ -30,6 +30,7 @@ pub mod tokenize;
 mod trans;
 mod trans_adapter;
 mod update;
+mod version_matrix;
 mod view;
 mod work;
 

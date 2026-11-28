@@ -357,6 +357,7 @@ fn document_removal_preserves_stale_span_diagnostics_when_graph_is_disabled() {
 fn every_public_command_exposes_renderable_help() {
     let world = TestWorld::new();
     let commands = [
+        "version-matrix",
         "init",
         "changeset",
         "changeset begin",

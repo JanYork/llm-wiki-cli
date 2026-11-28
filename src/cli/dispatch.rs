@@ -46,6 +46,7 @@ fn run(mut cli: Cli) -> Result<Value> {
             | Command::Merge { .. }
             | Command::Sync { .. }
             | Command::SyncPeer
+            | Command::VersionMatrix { .. }
     ) {
         let paths = if cli.scope == Scope::All {
             resolve_live_read_store_paths(cli.scope, &cwd, true)?
@@ -59,6 +60,13 @@ fn run(mut cli: Cli) -> Result<Value> {
         }
     }
     match cli.command {
+        Command::VersionMatrix {manifest,gitea,authenticated,receipt_index} => {
+            changeset::reject_selector(selected_changeset.as_deref(), "version-matrix")?;
+            if cli.scope != Scope::Project {
+                return Err(AppError::new("invalid_scope", "version-matrix requires project scope"));
+            }
+            crate::version_matrix::inspect(&manifest, gitea.as_deref(), authenticated, receipt_index.as_deref())
+        }
         Command::Cloud { server, command } => {
             let space=cli.selected_space.as_deref().ok_or_else(||AppError::new("space_required","cloud requires --space SPACE_ID"))?;
             changeset::reject_selector(selected_changeset.as_deref(),"cloud")?;
