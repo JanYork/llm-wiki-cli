@@ -26,9 +26,14 @@ pub(crate) enum BookFormatEvidence {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct IntentSet {
     pub(crate) plan: bool,
+    pub(crate) create_plan: bool,
+    pub(crate) read_only_interview: bool,
+    pub(crate) read_only: bool,
     pub(crate) todo: bool,
+    pub(crate) create_todo: bool,
     pub(crate) work: bool,
     pub(crate) sync: bool,
+    pub(crate) resume_sync: bool,
     pub(crate) ingest: bool,
     pub(crate) changeset: bool,
     pub(crate) memory: bool,
@@ -50,31 +55,71 @@ pub(crate) fn classify(prompt: &str, evidence: ProjectEvidence) -> IntentSet {
         .take(MAX_PROMPT_CHARS)
         .flat_map(char::to_lowercase)
         .collect::<String>();
+    // URL paths and query strings name resources, not requested capabilities.
+    let external_reference = has_zh(
+        &text,
+        &[
+            "https://",
+            "http://",
+            "/wiki/",
+            "飞书",
+            "feishu",
+            "larksuite",
+            "confluence",
+        ],
+    );
+    let text = resource_free_parts(&text).collect::<String>();
     let words = ascii_words(&text);
+    let read_only = has_any_phrase(&words, &[&["read", "only"]]) || text.contains("只读");
+    if read_only
+        && (has_word(&words, &["interview", "survey", "questionnaire"])
+            || has_zh(&text, &["访谈", "调研", "问卷", "采访"]))
+    {
+        return IntentSet {
+            read_only_interview: true,
+            ..IntentSet::default()
+        };
+    }
+    let create_plan = has_any_phrase(
+        &words,
+        &[
+            &["create", "a", "plan"],
+            &["create", "plan"],
+            &["start", "a", "plan"],
+            &["make", "a", "plan"],
+            &["plan", "create"],
+        ],
+    ) || has_zh(&text, &["创建计划", "制定计划"]);
 
-    let plan = has_word(&words, &["plan", "roadmap", "planning"])
+    let plan = create_plan
+        || task_request(&words, "plan")
         || has_zh(
             &text,
             &[
                 "当前计划",
                 "执行计划",
-                "制定计划",
                 "更新计划",
                 "继续计划",
-                "创建计划",
                 "计划下一步",
+                "继续当前计划",
             ],
         );
-    let todo = has_word(&words, &["todo"])
+    let create_todo = has_any_phrase(
+        &words,
+        &[
+            &["add", "a", "todo"],
+            &["create", "a", "todo"],
+            &["add", "this", "to", "my", "todo"],
+            &["todo", "add"],
+        ],
+    ) || has_zh(&text, &["加入待办", "添加待办", "新增待办"]);
+    let todo = create_todo
+        || task_request(&words, "todo")
         || has_any_phrase(
             &words,
-            &[
-                &["task", "list"],
-                &["to", "do", "list"],
-                &["add", "a", "todo"],
-            ],
+            &[&["task", "list"], &["todo", "list"], &["to", "do", "list"]],
         )
-        || has_zh(&text, &["待办", "任务清单"]);
+        || has_zh(&text, &["加入待办", "查看待办", "继续待办", "任务清单"]);
     let work = has_any_phrase(
         &words,
         &[
@@ -90,11 +135,36 @@ pub(crate) fn classify(prompt: &str, evidence: ProjectEvidence) -> IntentSet {
         &text,
         &["后台任务", "长任务", "工作项", "工作状态", "异步任务"],
     );
-    let sync = has_word(&words, &["sync", "synchronize", "synchronise"])
+    let sync = ["sync", "synchronize", "synchronise"]
+        .into_iter()
+        .any(|verb| {
+            has_any_phrase(
+                &words,
+                &[
+                    &["lwc", verb],
+                    &[verb, "the", "project"],
+                    &[verb, "this", "project"],
+                    &[verb, "project", "wiki"],
+                    &["resume", "project", verb],
+                    &[verb, "the", "wiki"],
+                    &[verb, "my", "wiki"],
+                ],
+            )
+        })
         || has_zh(
             &text,
-            &["项目同步", "同步项目", "同步到", "跨机器同步", "恢复同步"],
+            &[
+                "跨机器同步",
+                "跨机同步",
+                "把项目同步到",
+                "同步项目知识库",
+                "恢复项目同步",
+                "恢复同步会话",
+            ],
         );
+    let resume_sync = sync
+        && (has_word(&words, &["resume", "recover", "continue"])
+            || has_zh(&text, &["恢复", "继续同步"]));
     let ingest = has_word(&words, &["ingest", "ingestion"])
         || has_any_phrase(
             &words,
@@ -197,10 +267,59 @@ pub(crate) fn classify(prompt: &str, evidence: ProjectEvidence) -> IntentSet {
         _ => MemoryIntent::None,
     };
     let memory = memory_context || memory_recall || memory_record || memory_status;
-    let wiki = has_word(&words, &["wiki"])
-        || has_any_phrase(&words, &[&["knowledge", "base"], &["project", "knowledge"]])
-        || has_zh(&text, &["项目维基", "维基页面", "知识库", "项目知识"]);
-
+    let wiki_action = has_word(
+        &words,
+        &[
+            "search",
+            "query",
+            "update",
+            "open",
+            "use",
+            "read",
+            "initialize",
+            "init",
+            "edit",
+            "write",
+            "find",
+        ],
+    ) || has_zh(
+        &text,
+        &[
+            "查询",
+            "查找",
+            "检索",
+            "搜索",
+            "读取",
+            "查看",
+            "更新",
+            "写入",
+            "初始化",
+            "使用",
+        ],
+    );
+    let local_wiki = has_any_phrase(
+        &words,
+        &[
+            &["project", "wiki"],
+            &["lwc", "wiki"],
+            &["local", "wiki"],
+            &["knowledge", "base"],
+            &["project", "knowledge"],
+        ],
+    ) || has_zh(
+        &text,
+        &[
+            "项目维基",
+            "项目知识",
+            "项目 wiki",
+            "项目wiki",
+            "本地知识库",
+        ],
+    );
+    let wiki = wiki_action
+        && (local_wiki
+            || (!external_reference
+                && (has_word(&words, &["wiki"]) || has_zh(&text, &["知识库", "维基页面"]))));
     let document_graph_intent = has_any_phrase(
         &words,
         &[
@@ -394,9 +513,14 @@ pub(crate) fn classify(prompt: &str, evidence: ProjectEvidence) -> IntentSet {
 
     IntentSet {
         plan,
+        create_plan,
+        read_only_interview: false,
+        read_only,
         todo,
+        create_todo,
         work,
         sync,
+        resume_sync,
         ingest,
         changeset,
         memory,
@@ -411,6 +535,51 @@ pub(crate) fn classify(prompt: &str, evidence: ProjectEvidence) -> IntentSet {
         memory_intent,
         book_format,
     }
+}
+
+pub(super) fn resource_free_parts(text: &str) -> impl Iterator<Item = &str> {
+    text.split_inclusive(|c: char| c.is_whitespace() || matches!(c, ')' | '>' | '，' | '。' | '；'))
+        .map(|part| {
+            ["https://", "http://", "/wiki/"]
+                .into_iter()
+                .filter_map(|prefix| part.find(prefix))
+                .min()
+                .map_or(part, |start| &part[..start])
+        })
+}
+
+// Match the action and its object together: a filename or a noun elsewhere in
+// the request (for example a deployment plan) is not a durable task request.
+fn task_request(words: &[&str], family: &str) -> bool {
+    words.iter().enumerate().any(|(index, word)| {
+        if *word != family {
+            return false;
+        }
+        let mut prefix = &words[..index];
+        while let Some((last, rest)) = prefix.split_last() {
+            if !matches!(
+                *last,
+                "the" | "a" | "my" | "this" | "current" | "durable" | "lwc"
+            ) {
+                break;
+            }
+            prefix = rest;
+        }
+        prefix.last().is_some_and(|verb| {
+            matches!(
+                *verb,
+                "resume"
+                    | "continue"
+                    | "review"
+                    | "show"
+                    | "check"
+                    | "start"
+                    | "create"
+                    | "add"
+                    | "update"
+            )
+        }) || words == [family]
+    })
 }
 
 fn ascii_words(text: &str) -> Vec<&str> {
@@ -652,7 +821,7 @@ mod tests {
 
         let after_limit = format!("{} plan", "x".repeat(4096));
         assert!(!classify(&after_limit, evidence(false, false)).plan);
-        let before_limit = format!("plan {}", "x".repeat(4096));
+        let before_limit = format!("resume the plan {}", "x".repeat(4096));
         assert!(classify(&before_limit, evidence(false, false)).plan);
     }
 

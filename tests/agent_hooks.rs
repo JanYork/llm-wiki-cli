@@ -304,6 +304,174 @@ fn write_archive_session(
 }
 
 #[test]
+fn audit_hook_filters_unrelated_intent_and_explains_without_changing_host_output() {
+    let world = World::new(false);
+    let args = [
+        "agent",
+        "hook",
+        "--agent",
+        "pi",
+        "--event",
+        "before_agent_start",
+    ];
+    for (prompt, reason) in [
+        (
+            "只读访谈：你用过项目 Wiki、CodeGraph 或跨机同步吗？",
+            "read_only_interview",
+        ),
+        (
+            "查飞书表格 https://team.feishu.cn/wiki/private?sync=1",
+            "no_matching_task_intent",
+        ),
+        (
+            "合并两支 TEST PR，再把发布分支同步到 main",
+            "no_matching_task_intent",
+        ),
+        ("只读检查，请查询项目知识库", "read_only_request"),
+        (
+            "Search the wiki at https://team.feishu.cn/wiki/private",
+            "no_matching_task_intent",
+        ),
+        ("continue the current plan", "context_not_bound"),
+    ] {
+        let payload =
+            serde_json::json!({"prompt":prompt, "session_id":"private-unbound"}).to_string();
+        let normal = world.output(&args, &payload);
+        assert_eq!(hook_json(&normal), serde_json::json!({}), "{prompt}");
+        assert!(normal.stderr.is_empty());
+        let mut diagnostic = args.to_vec();
+        diagnostic.push("--explain");
+        let explained = world.output(&diagnostic, &payload);
+        assert_eq!(hook_json(&explained), hook_json(&normal));
+        let stderr = String::from_utf8(explained.stderr).unwrap();
+        assert!(stderr.contains(reason), "{stderr}");
+        assert!(!stderr.contains("private"));
+        assert!(!stderr.contains(prompt));
+    }
+    assert!(!world.project.join(".lwc").exists());
+
+    let boundary = tool_hook(
+        &world,
+        "codex",
+        "SessionStart",
+        &serde_json::json!({
+            "source":"startup","session_id":"new-unbound"
+        }),
+    );
+    let text = hook_context(&boundary).unwrap();
+    assert_eq!(readiness(text)["agent_context"]["status"], "unbound");
+    assert!(readiness(text).get("authorization").is_none());
+    assert!(!text.contains("LWC_SIGNAL "));
+    assert!(!world.project.join(".lwc").exists());
+
+    let ready = World::new(true);
+    assert_eq!(
+        signal_batch(&prompt_hook(&ready, "只读检查，请查询项目知识库"))["signals"][0]["kind"],
+        "wiki.search"
+    );
+    assert_eq!(
+        signal_batch(&prompt_hook(&world, "search the project wiki"))["signals"][0]["kind"],
+        "wiki.setup"
+    );
+}
+
+#[test]
+fn audit_hook_matches_requested_ids_only_within_the_native_binding() {
+    let world = World::new(true);
+    world.ok(&["config", "set", "--todo", "enabled", "--plan", "enabled"]);
+    let plan = create_active_plan(&world, "owned plan", "work", "done");
+    let id = plan["plan"]["id"].as_str().unwrap();
+    let ctx = agent_context("pi", "owner", "main", "main");
+    world.ok(&["plan", "track", id, "--context", &ctx]);
+    let parent = world.ok(&["todo", "add", "other session parent"]);
+    let parent_id = parent["todo"]["id"].as_str().unwrap();
+    let mut owned = Vec::new();
+    for title in ["first", "second"] {
+        let todo = world.ok(&[
+            "todo",
+            "add",
+            title,
+            "--parent",
+            parent_id,
+            "--target-at",
+            "2000-01-01T00:00:00Z",
+        ]);
+        let todo_id = todo["todo"]["id"].as_str().unwrap();
+        world.ok(&["todo", "track", todo_id, "--context", &ctx]);
+        owned.push(todo_id.to_owned());
+    }
+    let foreign = create_active_plan(&world, "foreign plan", "other", "done");
+    let foreign_id = foreign["plan"]["id"].as_str().unwrap();
+    let other_ctx = agent_context("pi", "other", "main", "main");
+    world.ok(&["plan", "track", foreign_id, "--context", &other_ctx]);
+
+    world.ok(&["todo", "track", parent_id, "--context", &other_ctx]);
+
+    let args = [
+        "agent",
+        "hook",
+        "--agent",
+        "pi",
+        "--event",
+        "before_agent_start",
+        "--explain",
+    ];
+    let run = |session, prompt: String| {
+        world.output(
+            &args,
+            &serde_json::json!({
+                "session_id":session, "prompt":prompt
+            })
+            .to_string(),
+        )
+    };
+    let own = hook_json(&run("owner", format!("resume plan {id}")));
+    assert_eq!(signal_batch(&own)["signals"][0]["state"]["id"], id);
+    assert!(!own.to_string().contains(foreign_id));
+    let own_todo = hook_json(&run("owner", format!("review todo {}", owned[1])));
+    assert!(!own_todo.to_string().contains(parent_id));
+    let batch = signal_batch(&own_todo);
+    assert_eq!(batch["signals"][0]["state"]["due"][0]["id"], owned[1]);
+    assert_eq!(
+        batch["signals"][0]["state"]["due"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        batch["signals"][0]["next_action"]
+            .as_str()
+            .unwrap()
+            .contains(&ctx)
+    );
+    for (session, prompt, reason) in [
+        (
+            "owner",
+            format!("resume plan {foreign_id}"),
+            "requested_id_not_uniquely_tracked",
+        ),
+        (
+            "other",
+            format!("review todo {}", owned[0]),
+            "requested_id_not_uniquely_tracked",
+        ),
+        (
+            "new-session",
+            format!("resume plan {id}"),
+            "context_not_bound",
+        ),
+    ] {
+        let output = run(session, prompt);
+        assert_eq!(hook_json(&output), serde_json::json!({}));
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains(reason));
+        assert!(!stderr.contains(id));
+        assert!(!stderr.contains(foreign_id));
+    }
+}
+
+#[test]
 fn unresolved_root_prompts_suppress_plan_and_todo_candidates() {
     let world = World::new(true);
     world.ok(&["config", "set", "--todo", "enabled", "--plan", "enabled"]);
@@ -772,6 +940,37 @@ fn scope_all_hook_merges_only_the_current_contexts_project_and_global_work() {
     assert!(!rendered.contains(other_global["plan"]["id"].as_str().unwrap()));
     assert!(!rendered.contains("OTHER_GLOBAL_PLAN"));
 
+    assert_eq!(
+        state["plan"]["additional_trackings"][0]["brief"],
+        format!("lwc --scope global plan brief {global_id}")
+    );
+    let child = agent_context("pi", session, "main", "main");
+    world.ok(&["plan", "track", project_id, "--context", &child]);
+    world.ok(&[
+        "--scope",
+        "global",
+        "plan",
+        "track",
+        global_id,
+        "--context",
+        &child,
+    ]);
+    let requested = all_scope_tool_hook(
+        &world,
+        "pi",
+        "before_agent_start",
+        &serde_json::json!({
+            "session_id":session,"prompt":format!("resume plan {global_id}")
+        }),
+    );
+    let selected = &signal_batch(&requested)["signals"][0];
+    assert_eq!(selected["state"]["id"], global_id);
+    assert_eq!(
+        selected["next_action"],
+        format!("lwc --scope global plan brief {global_id}")
+    );
+    assert!(!requested.to_string().contains(project_id));
+
     let stop = hook_json(&world.output(
         &[
             "--scope", "all", "agent", "hook", "--agent", "codex", "--event", "Stop",
@@ -1198,7 +1397,7 @@ fn signal_prompt_disabled_and_idle_catalog_is_concrete_and_bounded() {
             "lwc --scope project config set --plan enabled",
         ),
         (
-            "review my todo list",
+            "add a todo",
             "todo.enable",
             20,
             true,
@@ -1447,6 +1646,13 @@ fn signal_prompt_maps_active_provider_states_without_mutation_or_private_fields(
     let sync = World::new(true);
     let sync_path = write_sync_hook_state(&sync, "applying", true);
     let before = fs::read(&sync_path).unwrap();
+    let start = prompt_hook(&sync, "sync this project");
+    assert_eq!(signal_batch(&start)["signals"][0]["kind"], "sync.start");
+    let different_id = "00000000000000000000000000000001";
+    assert_eq!(
+        prompt_hook(&sync, &format!("resume project sync {different_id}")),
+        serde_json::json!({})
+    );
     let value = prompt_hook(&sync, "resume project sync");
     let signal = &signal_batch(&value)["signals"][0];
     assert_eq!(signal["kind"], "sync.recovery");
@@ -3547,6 +3753,7 @@ fn signal_selector_caps_batch_and_opportunities_without_leaking_inputs() {
             &serde_json::json!({
                 "source": "resume",
                 "prompt": "PRIVATE_PROMPT_BODY",
+                "session_id": DEFAULT_CLAUDE_SESSION,
                 "transcript_path": transcript,
             })
             .to_string(),
@@ -3567,12 +3774,9 @@ fn signal_selector_caps_batch_and_opportunities_without_leaking_inputs() {
             <= 1,
         "{batch}"
     );
-    let sync = signals
-        .iter()
-        .find(|signal| signal["kind"] == "sync.recovery")
-        .expect("conflicted Sync must remain visible at a lifecycle boundary");
-    assert_eq!(sync["priority"], 100);
-    assert_eq!(sync["completion_effect"], "none");
+    assert_eq!(signals.len(), 1);
+    assert_eq!(signals[0]["kind"], "plan.resume");
+    assert!(!hook_context(&value).unwrap().contains(session_id));
     let rendered = serde_json::to_string(&batch).unwrap();
     assert!(rendered.chars().count() <= 8_192, "{batch}");
     for secret in [
@@ -3591,7 +3795,7 @@ fn signal_selector_caps_batch_and_opportunities_without_leaking_inputs() {
 }
 
 #[test]
-fn signal_sync_boundary_resumes_nonconflicted_progress_without_followup_effect() {
+fn signal_sync_prompt_resumes_nonconflicted_progress_without_followup_effect() {
     let world = World::new(true);
     let session_id = "abcdefabcdefabcdefabcdefabcdefab";
     let sync = world.project.join(".lwc/sync").join(session_id);
@@ -3616,7 +3820,12 @@ fn signal_sync_boundary_resumes_nonconflicted_progress_without_followup_effect()
     )
     .unwrap();
 
-    let batch = signal_batch(&boundary_hook(&world));
+    assert!(
+        !hook_context(&boundary_hook(&world))
+            .unwrap()
+            .contains("LWC_SIGNAL ")
+    );
+    let batch = signal_batch(&prompt_hook(&world, "resume project sync"));
     let signal = &batch["signals"][0];
     assert_eq!(signal["kind"], "sync.resume");
     assert_eq!(signal["priority"], 80);
@@ -3627,15 +3836,20 @@ fn signal_sync_boundary_resumes_nonconflicted_progress_without_followup_effect()
 }
 
 #[test]
-fn signal_work_boundary_maps_active_failure_and_success_silence() {
+fn signal_work_prompt_maps_active_failure_and_success_silence() {
     let world = World::new(true);
     let id = "a".repeat(64);
 
     for (sequence, state) in [(1, "queued"), (2, "running")] {
         let path = write_work_hook_state(&world, &id, state, sequence);
         let before = fs::read(&path).unwrap();
-        let batch = signal_batch(&boundary_hook(&world));
-        assert_signal_shape(&batch, "session_resume");
+        assert!(
+            !hook_context(&boundary_hook(&world))
+                .unwrap()
+                .contains("LWC_SIGNAL ")
+        );
+        let batch = signal_batch(&prompt_hook(&world, "show background work"));
+        assert_signal_shape(&batch, "prompt");
         let signal = &batch["signals"][0];
         assert_eq!(signal["kind"], "work.resume");
         assert_eq!(signal["priority"], 80);
@@ -3656,7 +3870,12 @@ fn signal_work_boundary_maps_active_failure_and_success_silence() {
     for (sequence, state) in [(3, "failed"), (4, "cancelled")] {
         let path = write_work_hook_state(&world, &id, state, sequence);
         let before = fs::read(&path).unwrap();
-        let batch = signal_batch(&boundary_hook(&world));
+        assert!(
+            !hook_context(&boundary_hook(&world))
+                .unwrap()
+                .contains("LWC_SIGNAL ")
+        );
+        let batch = signal_batch(&prompt_hook(&world, "show background work"));
         let signal = &batch["signals"][0];
         assert_eq!(signal["kind"], "work.failed");
         assert_eq!(signal["priority"], 60);
@@ -3676,7 +3895,7 @@ fn signal_work_boundary_maps_active_failure_and_success_silence() {
 }
 
 #[test]
-fn signal_changeset_boundary_maps_nonempty_conflict_and_empty_silence() {
+fn signal_changeset_prompt_maps_nonempty_conflict_and_empty_silence() {
     let empty = World::new(true);
     empty.ok(&["changeset", "begin", "empty-boundary"]);
     assert!(
@@ -3693,7 +3912,12 @@ fn signal_changeset_boundary_maps_nonempty_conflict_and_empty_silence() {
     );
     let operations = live_operation_count(&world);
     let before = fs::read(&draft).unwrap();
-    let batch = signal_batch(&boundary_hook(&world));
+    assert!(
+        !hook_context(&boundary_hook(&world))
+            .unwrap()
+            .contains("LWC_SIGNAL ")
+    );
+    let batch = signal_batch(&prompt_hook(&world, "continue the changeset"));
     let signal = &batch["signals"][0];
     assert_eq!(signal["kind"], "changeset.resume");
     assert_eq!(signal["priority"], 80);
@@ -3710,7 +3934,12 @@ fn signal_changeset_boundary_maps_nonempty_conflict_and_empty_silence() {
 
     make_changeset_conflict(&draft);
     let before = fs::read(&draft).unwrap();
-    let batch = signal_batch(&boundary_hook(&world));
+    assert!(
+        !hook_context(&boundary_hook(&world))
+            .unwrap()
+            .contains("LWC_SIGNAL ")
+    );
+    let batch = signal_batch(&prompt_hook(&world, "continue the changeset"));
     let signal = &batch["signals"][0];
     assert_eq!(signal["kind"], "changeset.recovery");
     assert_eq!(signal["priority"], 100);
@@ -3720,7 +3949,7 @@ fn signal_changeset_boundary_maps_nonempty_conflict_and_empty_silence() {
 }
 
 #[test]
-fn signal_ingest_boundary_maps_active_failure_and_terminal_silence() {
+fn signal_ingest_prompt_maps_active_failure_and_terminal_silence() {
     let world = World::new(true);
     let source_id = add_ingest_source(&world);
     assert!(
@@ -3745,7 +3974,12 @@ fn signal_ingest_boundary_maps_active_failure_and_terminal_silence() {
                 },
             )
             .unwrap();
-        let batch = signal_batch(&boundary_hook(&world));
+        assert!(
+            !hook_context(&boundary_hook(&world))
+                .unwrap()
+                .contains("LWC_SIGNAL ")
+        );
+        let batch = signal_batch(&prompt_hook(&world, "resume ingestion"));
         let signal = &batch["signals"][0];
         assert_eq!(signal["kind"], "ingest.resume");
         assert_eq!(signal["priority"], 80);
@@ -3778,7 +4012,12 @@ fn signal_ingest_boundary_maps_active_failure_and_terminal_silence() {
     }
 
     set_ingest_status(&world, source_id, "failed");
-    let batch = signal_batch(&boundary_hook(&world));
+    assert!(
+        !hook_context(&boundary_hook(&world))
+            .unwrap()
+            .contains("LWC_SIGNAL ")
+    );
+    let batch = signal_batch(&prompt_hook(&world, "resume ingestion"));
     let signal = &batch["signals"][0];
     assert_eq!(signal["kind"], "ingest.recovery");
     assert_eq!(signal["priority"], 100);
@@ -3877,12 +4116,12 @@ fn signal_broken_or_symlinked_provider_does_not_hide_the_active_plan() {
 
     let batch = signal_batch(&boundary_hook(&world));
     let signals = batch["signals"].as_array().unwrap();
-    assert_eq!(signals.len(), 2, "{batch}");
+    assert_eq!(signals.len(), 1, "{batch}");
     let kinds = signals
         .iter()
         .map(|signal| signal["kind"].as_str().unwrap())
         .collect::<BTreeSet<_>>();
-    assert_eq!(kinds, BTreeSet::from(["ingest.resume", "plan.resume"]));
+    assert_eq!(kinds, BTreeSet::from(["plan.resume"]));
     assert!(
         !serde_json::to_string(&batch)
             .unwrap()
@@ -3961,7 +4200,7 @@ fn signal_hook_deadline_omits_locked_changesets_without_hiding_plan_context() {
 }
 
 #[test]
-fn signal_boundary_selector_omits_lower_priority_candidates_without_leaks_or_writes() {
+fn signal_boundary_emits_only_bound_work_without_leaks_or_writes() {
     let world = World::new(true);
     world.ok(&["config", "set", "--plan", "enabled"]);
     create_active_plan(
@@ -3983,18 +4222,15 @@ fn signal_boundary_selector_omits_lower_priority_candidates_without_leaks_or_wri
     let draft_before = fs::read(&draft).unwrap();
     let batch = signal_batch(&boundary_hook(&world));
     assert_signal_shape(&batch, "session_resume");
-    assert_eq!(batch["signals"].as_array().unwrap().len(), 3, "{batch}");
-    assert_eq!(batch["omitted"], 1, "{batch}");
+    assert_eq!(batch["signals"].as_array().unwrap().len(), 1, "{batch}");
+    assert_eq!(batch["omitted"], 0, "{batch}");
     let kinds = batch["signals"]
         .as_array()
         .unwrap()
         .iter()
         .map(|signal| signal["kind"].as_str().unwrap())
         .collect::<BTreeSet<_>>();
-    assert_eq!(
-        kinds,
-        BTreeSet::from(["changeset.recovery", "ingest.recovery", "plan.resume"])
-    );
+    assert_eq!(kinds, BTreeSet::from(["plan.resume"]));
     let rendered = serde_json::to_string(&batch).unwrap();
     assert!(rendered.chars().count() <= 8_192);
     for secret in [
@@ -5406,7 +5642,7 @@ fn fresh_init_recommends_both_graphs_without_enabling_them() {
 }
 
 #[test]
-fn boundary_hook_reports_portable_graph_authorization_without_mutation() {
+fn boundary_hook_reports_graph_status_without_requesting_setup_without_mutation() {
     let world = World::new(true);
     let input = serde_json::json!({"source": "startup", "cwd": world.project}).to_string();
     let output = world.output(
@@ -5427,21 +5663,7 @@ fn boundary_hook_reports_portable_graph_authorization_without_mutation() {
     assert_eq!(readiness["document_graph"]["ready"], false);
     assert_eq!(readiness["code_graph"]["initialized"], false);
     assert_eq!(readiness["code_graph"]["ready"], false);
-    assert_eq!(readiness["authorization"]["mode"], "plain-text");
-    assert_eq!(readiness["authorization"]["recommended_choice"], "1");
-    assert_eq!(
-        readiness["authorization"]["choices"]
-            .as_array()
-            .unwrap()
-            .len(),
-        4
-    );
-    assert!(
-        readiness["authorization"]["prompt"]
-            .as_str()
-            .unwrap()
-            .contains("Reply with 1-4")
-    );
+    assert!(readiness.get("authorization").is_none());
 
     assert!(!world.project.join(".lwc/config.json").exists());
     assert!(!world.project.join(".lwc/codegraph").exists());
@@ -5553,7 +5775,7 @@ fn boundary_hook_can_report_a_missing_wiki_without_creating_it() {
     assert_eq!(readiness["office"]["requires_consent"], true);
     assert!(readiness["office"].get("configure").is_none());
     assert!(readiness["office"].get("command").is_none());
-    assert_eq!(readiness["authorization"]["recommended_choice"], "1");
+    assert!(readiness.get("authorization").is_none());
     assert!(!world.project.join(".lwc").exists());
 }
 
@@ -5852,7 +6074,13 @@ fn sync_readiness_reports_only_valid_pending_bounded_metadata_and_is_read_only()
         ],
         &input,
     );
-    let sync_readiness = readiness(&context(&output))["sync"].clone();
+    let boundary = context(&output);
+    assert_eq!(
+        readiness(&boundary)["sync"],
+        serde_json::json!({"pending":2})
+    );
+    assert!(!boundary.contains(latest));
+    let sync_readiness = world.ok(&["doctor", "--verbose"])["sync"].clone();
     assert_eq!(
         sync_readiness,
         serde_json::json!({

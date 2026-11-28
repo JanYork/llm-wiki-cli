@@ -77,11 +77,37 @@ struct PolicyDiagnostic {
     has_more: bool,
 }
 
-pub(crate) fn hook(agent: AgentKind, event: &str, scope: Scope, cwd: &Path) -> Value {
-    compile_hook(agent, event, scope, cwd).unwrap_or_else(|_| json!({}))
+#[derive(Clone, Copy)]
+struct HookExplanation(bool);
+
+impl HookExplanation {
+    fn suppressed(self, family: &'static str, reason: &'static str) {
+        if self.0 {
+            eprintln!(
+                "LWC_HOOK_FILTER {}",
+                json!({"family":family,"reason":reason})
+            );
+        }
+    }
 }
 
-fn compile_hook(agent: AgentKind, event: &str, scope: Scope, cwd: &Path) -> Result<Value> {
+pub(crate) fn hook(
+    agent: AgentKind,
+    event: &str,
+    scope: Scope,
+    cwd: &Path,
+    explain: bool,
+) -> Value {
+    compile_hook(agent, event, scope, cwd, HookExplanation(explain)).unwrap_or_else(|_| json!({}))
+}
+
+fn compile_hook(
+    agent: AgentKind,
+    event: &str,
+    scope: Scope,
+    cwd: &Path,
+    explain: HookExplanation,
+) -> Result<Value> {
     let hook_deadline = Instant::now() + HOOK_WALL_BUDGET;
     let input = read_input()?;
     let input_was_empty = input.is_empty();
@@ -158,6 +184,16 @@ fn compile_hook(agent: AgentKind, event: &str, scope: Scope, cwd: &Path) -> Resu
 
             let mut contexts = Vec::new();
             contexts.extend(discussion_notice);
+            let evidence = prompt_project_evidence(cwd);
+            let intents = intent::classify(&prompt, evidence);
+            if intents.read_only_interview {
+                explain.suppressed("prompt", "read_only_interview");
+                return Ok(if contexts.is_empty() {
+                    json!({})
+                } else {
+                    envelope(agent, &event.native, contexts.join("\n"))
+                });
+            }
             if matches!(agent, AgentKind::Claude) && kind == signals::EventKind::Prompt {
                 let budget = hook_deadline
                     .saturating_duration_since(Instant::now())
@@ -169,14 +205,21 @@ fn compile_hook(agent: AgentKind, event: &str, scope: Scope, cwd: &Path) -> Resu
                     contexts.push(context);
                 }
             }
-            let evidence = prompt_project_evidence(cwd);
-            let intents = intent::classify(&prompt, evidence);
-            if intents != intent::IntentSet::default() && Instant::now() < hook_deadline {
+            if intents == intent::IntentSet::default() {
+                explain.suppressed("prompt", "no_matching_task_intent");
+            } else if Instant::now() < hook_deadline {
                 let readiness =
                     prompt_readiness(scope, cwd, &intents, hook_deadline, &agent_context);
                 if Instant::now() < hook_deadline
-                    && let Ok(Some(rendered)) =
-                        signals::prompt(kind, cwd, &readiness, &intents, hook_deadline)
+                    && let Ok(Some(rendered)) = signals::prompt(
+                        kind,
+                        cwd,
+                        &readiness,
+                        &intents,
+                        &prompt,
+                        hook_deadline,
+                        explain,
+                    )
                 {
                     contexts.push(rendered.line);
                 }
@@ -195,7 +238,7 @@ fn compile_hook(agent: AgentKind, event: &str, scope: Scope, cwd: &Path) -> Resu
             if has_effect("context") =>
         {
             let mut readiness = readiness_for_hook(scope, cwd, hook_deadline, &agent_context)?;
-            let rendered = signals::lifecycle(kind, cwd, &readiness, hook_deadline)?;
+            let rendered = signals::lifecycle(kind, cwd, &readiness, hook_deadline, explain)?;
             let signal = rendered.as_ref().map(|rendered| rendered.line.as_str());
             let mut context = match strong_context(scope, cwd, &readiness, signal, hook_deadline) {
                 Ok(context) => context,
@@ -533,58 +576,16 @@ fn prompt_readiness(
     } else {
         false
     };
-    let hook_store = if wiki_initialized && (todo_enabled || plan_enabled) {
-        store
-            .as_ref()
-            .map(|store| open_store_for_hook_until("project", &store.path, deadline))
-    } else {
-        None
-    };
-    let context_bound = context.id().and_then(|context_id| match &hook_store {
-        Some(Ok(store)) => store.agent_tracking_bound(context_id).ok(),
-        Some(Err(_)) | None => None,
-    });
-    value["agent_context"] = context.readiness(context_bound);
-    if todo_enabled && context_bound == Some(true) {
-        value["todo"] = match &hook_store {
-            Some(Ok(store)) => match store
-                .tracked_open_todo_readiness(context.id().expect("bound context has an ID"), 3)
-            {
-                Ok((open, reminders, omitted)) => {
-                    let mut state = json!({"ready": true, "open": open});
-                    if !reminders.is_empty() {
-                        state["reminders"] = json!(reminders);
-                        state["omitted_reminders"] = json!(omitted);
-                    }
-                    state
-                }
-                Err(error) => {
-                    json!({"ready": false, "error_code": error.code})
-                }
-            },
-            Some(Err(error)) => json!({"ready": false, "error_code": error.code}),
-            None => json!({"ready": false}),
-        };
-    }
-    if plan_enabled && context_bound == Some(true) {
-        value["plan"] = match &hook_store {
-            Some(Ok(store)) => plan_hook_readiness(store, false, context.id())
-                .unwrap_or_else(|error| json!({"ready": false, "error_code": error.code})),
-            Some(Err(error)) => json!({"ready": false, "error_code": error.code}),
-            None => json!({"ready": false}),
-        };
-    }
-    if intents.sync
+    value["agent_context"] = context.readiness(None);
+    if intents.resume_sync
         && let Some(sync) = store
             .as_ref()
             .and_then(|store| sync_readiness(&store.path, Some(deadline)))
     {
         value["sync"] = sync;
     }
-    if context.id().is_some() {
+    if context.id().is_some() && (intents.plan || intents.todo) {
         let _ = apply_scoped_context_work(scope, cwd, deadline, context, &mut value);
-    } else {
-        value["agent_context"] = context.readiness(None);
     }
     if plan_enabled && value.get("plan").is_none() {
         value["plan"] = json!({"ready": true, "active": 0});
@@ -637,13 +638,18 @@ fn apply_scoped_context_work(
         return Ok(());
     };
     let mut bound = false;
-    let mut plan_enabled = false;
-    let mut todo_enabled = false;
+    let mut plan_scope = None;
+    let mut todo_scope = None;
     let mut plans = Vec::new();
     let mut todo_open = 0_i64;
     let mut todo_reminders = Vec::new();
     let mut todo_omitted = 0_usize;
-    for path in resolve_read_store_paths(scope, cwd, true)? {
+    let paths = match resolve_read_store_paths(scope, cwd, true) {
+        Ok(paths) => paths,
+        Err(error) if error.code == "store_not_found" => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    for path in paths {
         ensure_hook_deadline(Some(deadline))?;
         let scope_name = scope_name(path.scope);
         let store = match open_store_for_hook_until(scope_name, &path.path, deadline) {
@@ -660,16 +666,23 @@ fn apply_scoped_context_work(
         if config::resolve_plan(scope_name, &path.path)?.setting
             == config::CapabilitySetting::Enabled
         {
-            plan_enabled = true;
+            plan_scope.get_or_insert(scope_name);
             if let Some(plan) = store.plan_tracking_for_context(context_id)? {
-                plans.push(plan);
+                plans.push(scoped_plan_tracking(plan, path.scope));
             }
         }
         if config::resolve_todo(scope_name, &path.path)?.setting
             == config::CapabilitySetting::Enabled
         {
-            todo_enabled = true;
-            let (open, reminders, omitted) = store.tracked_open_todo_readiness(context_id, 3)?;
+            todo_scope.get_or_insert(scope_name);
+            let (open, mut reminders, omitted) =
+                store.tracked_open_todo_readiness(context_id, 3)?;
+            for row in &mut reminders {
+                row["scope"] = json!(scope_name);
+            }
+            if open > 0 && todo_open == 0 {
+                todo_scope = Some(scope_name);
+            }
             todo_open += open;
             todo_omitted += omitted;
             todo_reminders.extend(reminders);
@@ -679,12 +692,16 @@ fn apply_scoped_context_work(
     let object = value.as_object_mut().expect("readiness object");
     object.remove("plan");
     object.remove("todo");
-    if bound && plan_enabled {
+    if bound && let Some(default_scope) = plan_scope {
+        let primary_scope = plans
+            .first()
+            .and_then(|plan| plan["scope"].as_str())
+            .unwrap_or(default_scope);
         let mut state = json!({
             "ready": true,
             "active": i64::from(!plans.is_empty()),
             "tracked_active": plans.len(),
-            "current": format!("lwc --scope {} plan current --context {context_id}", scope_name(scope)),
+            "current": format!("lwc --scope {primary_scope} plan current --context {context_id}"),
         });
         if !plans.is_empty() {
             state["tracking"] = plans.remove(0);
@@ -694,13 +711,17 @@ fn apply_scoped_context_work(
         }
         value["plan"] = state;
     }
-    if bound && todo_enabled {
+    if bound && let Some(default_scope) = todo_scope {
         todo_omitted += todo_reminders.len().saturating_sub(3);
         todo_reminders.truncate(3);
+        let primary_scope = todo_reminders
+            .first()
+            .and_then(|row| row["scope"].as_str())
+            .unwrap_or(default_scope);
         let mut state = json!({
             "ready": true,
             "open": todo_open,
-            "list": format!("lwc --scope {} todo list --context {context_id}", scope_name(scope)),
+            "list": format!("lwc --scope {primary_scope} todo list --context {context_id}"),
         });
         if !todo_reminders.is_empty() {
             state["reminders"] = json!(todo_reminders);
@@ -709,6 +730,16 @@ fn apply_scoped_context_work(
         value["todo"] = state;
     }
     Ok(())
+}
+
+fn scoped_plan_tracking(mut tracking: Value, scope: Scope) -> Value {
+    tracking["scope"] = json!(scope_name(scope));
+    if scope == Scope::Global
+        && let Some(id) = tracking["id"].as_str()
+    {
+        tracking["brief"] = json!(format!("lwc --scope global plan brief {id}"));
+    }
+    tracking
 }
 
 fn readiness_until(
@@ -881,7 +912,11 @@ fn readiness_for_store(
         value["agent_context"] = context.readiness(context_bound);
     }
     if let Some(sync) = sync_readiness(&store.path, deadline) {
-        value["sync"] = sync;
+        value["sync"] = if context.is_some() {
+            json!({"pending":sync["pending"]})
+        } else {
+            sync
+        };
     }
     if todo_enabled && context.is_none_or(|_| context_bound == Some(true)) {
         value["todo"] = match &hook_store {
@@ -925,19 +960,19 @@ fn readiness_for_store(
     }
     if plan_enabled && context.is_none_or(|_| context_bound == Some(true)) {
         value["plan"] = match &hook_store {
-            Some(Ok(store)) => {
-                plan_hook_readiness(store, true, context.and_then(|context| context.id()))
-                    .unwrap_or_else(|error| json!({"ready":false,"error_code":error.code}))
-            }
+            Some(Ok(store)) => plan_hook_readiness(store, context.and_then(|context| context.id()))
+                .unwrap_or_else(|error| json!({"ready":false,"error_code":error.code})),
             Some(Err(error)) => json!({"ready":false,"error_code":error.code}),
             None => json!({"ready":false}),
         };
     }
-    if let Some(authorization) = graph_authorization(
-        document_graph_needs_consent,
-        code_graph_needs_consent,
-        !wiki_initialized,
-    ) {
+    if context.is_none()
+        && let Some(authorization) = graph_authorization(
+            document_graph_needs_consent,
+            code_graph_needs_consent,
+            !wiki_initialized,
+        )
+    {
         value["authorization"] = authorization;
     }
     Ok(value)
@@ -963,11 +998,7 @@ fn open_store_for_hook_until(scope: &str, path: &Path, deadline: Instant) -> Res
     Ok(store)
 }
 
-fn plan_hook_readiness(
-    store: &Store,
-    include_current: bool,
-    context: Option<&str>,
-) -> Result<Value> {
+fn plan_hook_readiness(store: &Store, context: Option<&str>) -> Result<Value> {
     let tracking = match context {
         Some(context) => store.plan_tracking_for_context(context)?,
         None => store.plan_tracking()?,
@@ -978,12 +1009,10 @@ fn plan_hook_readiness(
         store.active_plan_count()?
     };
     let mut state = json!({"ready": true, "active": active});
-    if include_current {
-        state["current"] = match context {
-            Some(context) => json!(format!("lwc plan current --context {context}")),
-            None => json!("lwc plan current --limit 20"),
-        };
-    }
+    state["current"] = match context {
+        Some(context) => json!(format!("lwc plan current --context {context}")),
+        None => json!("lwc plan current --limit 20"),
+    };
     if let Some(tracking) = tracking {
         state["tracking"] = tracking;
     }

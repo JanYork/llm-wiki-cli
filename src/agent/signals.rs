@@ -1,4 +1,5 @@
 use super::{
+    HookExplanation,
     intent::{BookFormatEvidence, IntentSet, MemoryIntent},
     tool_protocol::{Receipt, RecognizedInvocation},
 };
@@ -268,58 +269,46 @@ pub(crate) struct RenderedSignals {
     pub(crate) continues: bool,
 }
 
-pub(crate) fn lifecycle(
+pub(super) fn lifecycle(
     event: EventKind,
     cwd: &Path,
     readiness: &Value,
     deadline: Instant,
+    explain: HookExplanation,
 ) -> Result<Option<RenderedSignals>> {
     if event == EventKind::SubagentStart || Instant::now() >= deadline {
         return Ok(None);
     }
     let mut candidates = Vec::new();
-    if let Some(signal) = plan_continuity(readiness) {
-        candidates.push(signal);
+    explain.suppressed("project_workflows", "lifecycle_has_no_task_intent");
+    if context_bound(readiness) {
+        candidates.extend(
+            readiness
+                .pointer("/plan/tracking")
+                .and_then(plan_continuity),
+        );
+        candidates.extend(todo_due(readiness));
+    } else {
+        explain.suppressed("plan_todo", "context_not_bound");
     }
-    if let Some(signal) = todo_due(readiness) {
+    // A replica conflict is a store integrity notification, independent of task tracking.
+    if let Ok(path) = init_store_path(Scope::Project, cwd)
+        && Instant::now() < deadline
+        && let Ok(Some(signal)) = replica_conflict_signal(&path)
+    {
         candidates.push(signal);
-    }
-    if let Some(signal) = sync_pending(readiness) {
-        candidates.push(signal);
-    }
-    if let Ok(path) = init_store_path(Scope::Project, cwd) {
-        if Instant::now() < deadline
-            && let Ok(Some(signal)) = replica_conflict_signal(&path)
-        {
-            candidates.push(signal);
-        }
-        if Instant::now() < deadline
-            && let Ok(Some(signal)) = work_signal(&path)
-        {
-            candidates.push(signal);
-        }
-        if Instant::now() < deadline
-            && let Ok(Some(signal)) = changeset_signal(&path, deadline)
-        {
-            candidates.push(signal);
-        }
-        if path.path.is_file()
-            && Instant::now() < deadline
-            && let Some(store) = open_store_until("project", &path.path, deadline)
-            && let Ok(Some(signal)) = ingest_signal(&store)
-        {
-            candidates.push(signal);
-        }
     }
     render(event, candidates)
 }
 
-pub(crate) fn prompt(
+pub(super) fn prompt(
     event: EventKind,
     cwd: &Path,
     readiness: &Value,
     intents: &IntentSet,
+    prompt: &str,
     deadline: Instant,
+    explain: HookExplanation,
 ) -> Result<Option<RenderedSignals>> {
     if !matches!(event, EventKind::Prompt | EventKind::TurnStart) || Instant::now() >= deadline {
         return Ok(None);
@@ -338,22 +327,24 @@ pub(crate) fn prompt(
     }
     let needs_store =
         intents.ingest || (intents.memory && intents.memory_intent == MemoryIntent::Status);
-    let context_resolved = readiness
-        .pointer("/agent_context/status")
-        .and_then(Value::as_str)
-        != Some("unresolved");
-
-    if context_resolved
-        && intents.plan
-        && let Some(signal) = plan_prompt_signal(readiness)
-    {
-        candidates.push(signal);
-    }
-    if context_resolved
-        && intents.todo
-        && let Some(signal) = todo_prompt_signal(readiness)
-    {
-        candidates.push(signal);
+    if intents.plan || intents.todo {
+        // Only use explicit IDs to narrow already context-qualified rows. Never look
+        // an ID from the prompt up across contexts or echo it in diagnostics.
+        let ids = requested_ids(prompt);
+        if intents.plan {
+            if let Some(signal) = plan_prompt_signal(readiness, intents.create_plan, &ids) {
+                candidates.push(signal);
+            } else {
+                explain.suppressed("plan", tracking_reason(readiness, &ids));
+            }
+        }
+        if intents.todo {
+            if let Some(signal) = todo_prompt_signal(readiness, intents.create_todo, &ids) {
+                candidates.push(signal);
+            } else {
+                explain.suppressed("todo", tracking_reason(readiness, &ids));
+            }
+        }
     }
     if intents.work
         && Instant::now() < deadline
@@ -362,8 +353,18 @@ pub(crate) fn prompt(
     {
         candidates.push(signal);
     }
-    if intents.sync {
-        candidates.push(sync_pending(readiness).unwrap_or_else(sync_start_signal));
+    if intents.resume_sync {
+        let ids = requested_ids(prompt);
+        let pending_id = readiness
+            .pointer("/sync/latest/session_id")
+            .and_then(Value::as_str);
+        if pending_id.is_some_and(|id| ids.is_empty() || (ids.len() == 1 && ids.contains(id))) {
+            candidates.extend(sync_pending(readiness));
+        } else {
+            explain.suppressed("sync", "no_matching_pending_session");
+        }
+    } else if intents.sync {
+        candidates.push(sync_start_signal());
     }
     let hook_store = if wiki_initialized && needs_store && Instant::now() < deadline {
         path.as_ref()
@@ -437,11 +438,76 @@ pub(crate) fn prompt(
     {
         candidates.push(signal);
     }
+    if intents.read_only {
+        candidates.retain(|signal| {
+            let informational = matches!(
+                signal.kind,
+                "wiki.search"
+                    | "graph.code.explore"
+                    | "graph.document.explore"
+                    | "memory.recall"
+                    | "memory.status"
+                    | "todo.review"
+                    | "work.review"
+                    | "replica.conflict.required"
+                    | "replica.resource.deleted"
+            );
+            if !informational {
+                explain.suppressed(signal.kind, "read_only_request");
+            }
+            informational
+        });
+    }
     render(event, candidates)
 }
 
-fn plan_prompt_signal(readiness: &Value) -> Option<Signal> {
-    let Some(plan) = readiness.get("plan") else {
+fn requested_ids(prompt: &str) -> BTreeSet<&str> {
+    super::intent::resource_free_parts(prompt)
+        .flat_map(|part| part.split(|c: char| !c.is_ascii_alphanumeric()))
+        .filter(|word| safe_plan_id(word))
+        .collect()
+}
+
+fn context_bound(readiness: &Value) -> bool {
+    readiness
+        .pointer("/agent_context/status")
+        .and_then(Value::as_str)
+        == Some("bound")
+}
+
+fn tracking_reason(readiness: &Value, ids: &BTreeSet<&str>) -> &'static str {
+    if !context_bound(readiness) {
+        "context_not_bound"
+    } else if !ids.is_empty() {
+        "requested_id_not_uniquely_tracked"
+    } else {
+        "no_matching_tracked_work"
+    }
+}
+
+fn plan_prompt_signal(readiness: &Value, create: bool, ids: &BTreeSet<&str>) -> Option<Signal> {
+    let plan = readiness.get("plan");
+    if !create
+        && context_bound(readiness)
+        && let Some(plan) = plan
+    {
+        let mut tracked = plan.get("tracking").into_iter().chain(
+            plan["additional_trackings"]
+                .as_array()
+                .into_iter()
+                .flatten(),
+        );
+        if let Some(tracking) = tracked.find(|row| {
+            ids.is_empty()
+                || (ids.len() == 1 && row["id"].as_str().is_some_and(|id| ids.contains(id)))
+        }) {
+            return plan_continuity(tracking);
+        }
+    }
+    if !create || !ids.is_empty() || !readiness["agent_context"]["context_id"].is_string() {
+        return None;
+    }
+    let Some(plan) = plan else {
         return Some(
             Signal::new(
                 "plan.enable",
@@ -457,24 +523,39 @@ fn plan_prompt_signal(readiness: &Value) -> Option<Signal> {
     if plan.get("ready").and_then(Value::as_bool) != Some(true) {
         return None;
     }
-    plan_continuity(readiness).or_else(|| {
-        Some(
-            Signal::new(
-                "plan.start",
-                20,
-                "plan_enabled_without_active",
-                "Start a durable Plan only if this request needs multi-step execution.",
-                CompletionEffect::None,
-            )
-            .next_action(
-                "lwc plan create TITLE --objective OBJECTIVE --done-when DONE_WHEN --step STEP",
-            ),
+    Some(
+        Signal::new(
+            "plan.start",
+            20,
+            "plan_creation_requested",
+            "Start a durable Plan only if this request needs multi-step execution.",
+            CompletionEffect::None,
         )
-    })
+        .next_action(
+            "lwc plan create TITLE --objective OBJECTIVE --done-when DONE_WHEN --step STEP",
+        ),
+    )
 }
 
-fn todo_prompt_signal(readiness: &Value) -> Option<Signal> {
+fn todo_prompt_signal(readiness: &Value, create: bool, ids: &BTreeSet<&str>) -> Option<Signal> {
+    let context = readiness.pointer("/agent_context/context_id")?.as_str()?;
+    if !ids.is_empty() {
+        if !context_bound(readiness) || ids.len() != 1 {
+            return None;
+        }
+        let todo = readiness.get("todo")?;
+        let item = todo["reminders"]
+            .as_array()?
+            .iter()
+            .find(|row| row["id"].as_str().is_some_and(|id| ids.contains(id)))?;
+        let scope = item["scope"].as_str()?;
+        let list = format!("lwc --scope {scope} todo list --context {context}");
+        return todo_due_signal(&list, std::slice::from_ref(item), 0);
+    }
     let Some(todo) = readiness.get("todo") else {
+        if !create {
+            return None;
+        }
         return Some(
             Signal::new(
                 "todo.enable",
@@ -499,7 +580,12 @@ fn todo_prompt_signal(readiness: &Value) -> Option<Signal> {
                 "Review bounded open Todo state for this request.",
                 CompletionEffect::None,
             )
-            .next_action("lwc todo list --limit 20"),
+            .next_action(
+                todo["list"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("lwc todo list --context {context}")),
+            ),
         )
     })
 }
@@ -1201,28 +1287,16 @@ fn trans_prompt_signal(readiness: &Value) -> Option<Signal> {
     })
 }
 
-fn plan_continuity(readiness: &Value) -> Option<Signal> {
-    let plan = readiness.get("plan")?;
-    let active = plan.get("active")?.as_i64()?;
-    if active > 1 {
-        return Some(
-            Signal::new(
-                "plan.disambiguate",
-                100,
-                "multiple_active_plans_at_session_boundary",
-                "Choose the single active Plan before continuing durable work.",
-                CompletionEffect::None,
-            )
-            .state(json!({"active_count": active}))
-            .next_action("lwc plan current --limit 20"),
-        );
+fn plan_cli(tracking: &Value) -> &'static str {
+    if tracking["scope"] == "global" {
+        "lwc --scope global"
+    } else {
+        "lwc"
     }
-    if active != 1 {
-        return None;
-    }
-    let Some(tracking) = plan.get("tracking").cloned() else {
-        return Some(plan_boundary_recovery(None));
-    };
+}
+
+fn plan_continuity(tracking: &Value) -> Option<Signal> {
+    let cli = plan_cli(tracking);
     let id = tracking
         .get("id")
         .and_then(Value::as_str)
@@ -1240,17 +1314,15 @@ fn plan_continuity(readiness: &Value) -> Option<Signal> {
         .pointer("/progress/total_steps")
         .and_then(Value::as_i64)
         .filter(|total| *total >= 0);
-    let Some(id) = id else {
-        return Some(plan_boundary_recovery(None));
-    };
+    let id = id?;
     let Some(revision) = revision else {
-        return Some(plan_boundary_recovery(Some(&id)));
+        return Some(plan_boundary_recovery(cli, &id));
     };
     let (Some(terminal), Some(total)) = (terminal, total) else {
-        return Some(plan_boundary_recovery(Some(&id)));
+        return Some(plan_boundary_recovery(cli, &id));
     };
     if terminal > total {
-        return Some(plan_boundary_recovery(Some(&id)));
+        return Some(plan_boundary_recovery(cli, &id));
     }
     let current = tracking
         .pointer("/current_step/status")
@@ -1261,7 +1333,7 @@ fn plan_continuity(readiness: &Value) -> Option<Signal> {
             100,
             "active_plan_at_session_boundary",
             format!(
-                "Verify done_when, then run `lwc plan complete {id} --if-revision {revision} --result RESULT --evidence EVIDENCE --done-when-checked`."
+                "Verify done_when, then run `{cli} plan complete {id} --if-revision {revision} --result RESULT --evidence EVIDENCE --done-when-checked`."
             ),
             CompletionEffect::None,
         )
@@ -1282,23 +1354,16 @@ fn plan_continuity(readiness: &Value) -> Option<Signal> {
             CompletionEffect::None,
         )
     } else {
-        return Some(plan_boundary_recovery(Some(&id)));
+        return Some(plan_boundary_recovery(cli, &id));
     };
     Some(
         signal
-            .state(tracking)
-            .next_action(format!("lwc plan brief {id}")),
+            .state(tracking.clone())
+            .next_action(format!("{cli} plan brief {id}")),
     )
 }
 
-fn plan_boundary_recovery(id: Option<&str>) -> Signal {
-    let (state, next_action) = match id {
-        Some(id) => (json!({"id": id}), format!("lwc plan brief {id}")),
-        None => (
-            json!({"active_count": 1}),
-            "lwc plan current --limit 20".to_owned(),
-        ),
-    };
+fn plan_boundary_recovery(cli: &str, id: &str) -> Signal {
     Signal::new(
         "plan.recovery",
         100,
@@ -1306,20 +1371,27 @@ fn plan_boundary_recovery(id: Option<&str>) -> Signal {
         "Inspect the active Plan's invalid transition state.",
         CompletionEffect::None,
     )
-    .state(state)
-    .next_action(next_action)
+    .state(json!({"id":id}))
+    .next_action(format!("{cli} plan brief {id}"))
 }
 
 fn todo_due(readiness: &Value) -> Option<Signal> {
-    let todo = readiness.get("todo")?;
-    let reminders = todo.get("reminders")?.as_array()?;
-    if reminders.is_empty() {
+    if !context_bound(readiness) {
         return None;
     }
+    let todo = readiness.get("todo")?;
+    let reminders = todo.get("reminders")?.as_array()?;
     let omitted = todo
         .get("omitted_reminders")
         .and_then(Value::as_u64)
         .unwrap_or(0);
+    todo_due_signal(todo["list"].as_str()?, reminders, omitted)
+}
+
+fn todo_due_signal(list: &str, reminders: &[Value], omitted: u64) -> Option<Signal> {
+    if reminders.is_empty() {
+        return None;
+    }
     let due = reminders.len() as u64 + omitted;
     Some(
         Signal::new(
@@ -1330,7 +1402,7 @@ fn todo_due(readiness: &Value) -> Option<Signal> {
             CompletionEffect::None,
         )
         .state(json!({"due": reminders, "omitted": omitted}))
-        .next_action("lwc todo list --limit 20"),
+        .next_action(list),
     )
 }
 
@@ -1852,8 +1924,10 @@ pub(crate) fn stop_plan(
         let Some(store) = open_store_until(scope_name, &path.path, deadline) else {
             continue;
         };
-        if let Some(tracking) = store.plan_tracking_for_context(context)?
-            && let Some(signal) = stop_signal(Some(tracking.clone()))
+        if let Some(tracking) = store
+            .plan_tracking_for_context(context)?
+            .map(|plan| super::scoped_plan_tracking(plan, path.scope))
+            && let Some(signal) = stop_signal(tracking.clone())
         {
             if signal.completion_effect == CompletionEffect::ContinueOnce {
                 continuing_plans.push(tracking);
@@ -1874,12 +1948,7 @@ pub(crate) fn stop_plan(
                 )
                 .state(json!({"plans": continuing_plans}))
                 .next_action(format!(
-                    "lwc --scope {} plan current --context {context}",
-                    match scope {
-                        Scope::Project => "project",
-                        Scope::Global => "global",
-                        Scope::All => "all",
-                    }
+                    "lwc --scope project plan current --context {context}"
                 )),
             ],
         );
@@ -1887,10 +1956,8 @@ pub(crate) fn stop_plan(
     render(EventKind::Stop, signals)
 }
 
-fn stop_signal(tracking: Option<Value>) -> Option<Signal> {
-    let Some(tracking) = tracking else {
-        return Some(stop_recovery(None));
-    };
+fn stop_signal(tracking: Value) -> Option<Signal> {
+    let cli = plan_cli(&tracking);
     let id = tracking
         .get("id")
         .and_then(Value::as_str)
@@ -1900,11 +1967,9 @@ fn stop_signal(tracking: Option<Value>) -> Option<Signal> {
         .get("revision")
         .and_then(Value::as_i64)
         .filter(|revision| *revision >= 1);
-    let Some(id) = id else {
-        return Some(stop_recovery(None));
-    };
+    let id = id?;
     let Some(revision) = revision else {
-        return Some(stop_recovery(Some(&id)));
+        return Some(stop_recovery(cli, &id));
     };
     if tracking
         .pointer("/current_step/status")
@@ -1920,7 +1985,7 @@ fn stop_signal(tracking: Option<Value>) -> Option<Signal> {
                 CompletionEffect::None,
             )
             .state(tracking)
-            .next_action(format!("lwc plan brief {id}")),
+            .next_action(format!("{cli} plan brief {id}")),
         );
     }
     let terminal = tracking
@@ -1932,10 +1997,10 @@ fn stop_signal(tracking: Option<Value>) -> Option<Signal> {
         .and_then(Value::as_i64)
         .filter(|total| *total >= 0);
     let (Some(terminal), Some(total)) = (terminal, total) else {
-        return Some(stop_recovery(Some(&id)));
+        return Some(stop_recovery(cli, &id));
     };
     if terminal > total {
-        return Some(stop_recovery(Some(&id)));
+        return Some(stop_recovery(cli, &id));
     }
     let signal = if total > 0 && terminal == total {
         Signal::new(
@@ -1943,7 +2008,7 @@ fn stop_signal(tracking: Option<Value>) -> Option<Signal> {
             100,
             "active_plan_terminal_steps_at_stop",
             format!(
-                "Run `lwc plan brief {id}`, verify done_when, then `lwc plan complete {id} --if-revision {revision} --result RESULT --evidence EVIDENCE --done-when-checked`, and continue."
+                "Run `{cli} plan brief {id}`, verify done_when, then `{cli} plan complete {id} --if-revision {revision} --result RESULT --evidence EVIDENCE --done-when-checked`, and continue."
             ),
             CompletionEffect::ContinueOnce,
         )
@@ -1957,28 +2022,21 @@ fn stop_signal(tracking: Option<Value>) -> Option<Signal> {
             100,
             "executable_plan_at_stop",
             format!(
-                "Run `lwc plan brief {id}`, verify the current step, CAS with `lwc plan advance {id} --if-revision {revision} ...`, and continue."
+                "Run `{cli} plan brief {id}`, verify the current step, CAS with `{cli} plan advance {id} --if-revision {revision} ...`, and continue."
             ),
             CompletionEffect::ContinueOnce,
         )
     } else {
-        return Some(stop_recovery(Some(&id)));
+        return Some(stop_recovery(cli, &id));
     };
     Some(
         signal
             .state(tracking)
-            .next_action(format!("lwc plan brief {id}")),
+            .next_action(format!("{cli} plan brief {id}")),
     )
 }
 
-fn stop_recovery(id: Option<&str>) -> Signal {
-    let (state, next_action) = match id {
-        Some(id) => (json!({"id": id}), format!("lwc plan brief {id}")),
-        None => (
-            json!({"active_count": 1}),
-            "lwc plan current --limit 20".to_owned(),
-        ),
-    };
+fn stop_recovery(cli: &str, id: &str) -> Signal {
     Signal::new(
         "plan.recovery",
         100,
@@ -1986,8 +2044,8 @@ fn stop_recovery(id: Option<&str>) -> Signal {
         "Recover the single active Plan's focal step before allowing this run to stop.",
         CompletionEffect::ContinueOnce,
     )
-    .state(state)
-    .next_action(next_action)
+    .state(json!({"id":id}))
+    .next_action(format!("{cli} plan brief {id}"))
 }
 
 fn safe_plan_id(id: &str) -> bool {
@@ -2213,35 +2271,23 @@ mod tests {
 
     #[test]
     fn stop_recovery_never_builds_commands_from_missing_identity() {
-        let missing = stop_signal(None).unwrap();
-        assert_eq!(missing.kind, "plan.recovery");
-        assert_eq!(missing.why_now, "active_plan_invalid_transition_state");
-        assert_eq!(
-            missing.next_action.as_deref(),
-            Some("lwc plan current --limit 20")
+        assert!(stop_signal(Value::Null).is_none());
+        assert!(
+            stop_signal(json!({
+                "id": "",
+                "revision": 4,
+                "progress": {"terminal_steps": 0, "total_steps": 1},
+                "current_step": {"status": "in_progress"},
+            }))
+            .is_none()
         );
-        assert_eq!(missing.state, Some(json!({"active_count": 1})));
-        assert_eq!(missing.completion_effect, CompletionEffect::ContinueOnce);
-
-        let invalid_id = stop_signal(Some(json!({
-            "id": "",
-            "revision": 4,
-            "progress": {"terminal_steps": 0, "total_steps": 1},
-            "current_step": {"status": "in_progress"},
-        })))
-        .unwrap();
-        assert_eq!(
-            invalid_id.next_action.as_deref(),
-            Some("lwc plan current --limit 20")
-        );
-        assert_eq!(invalid_id.state, Some(json!({"active_count": 1})));
 
         let id = "abcdefabcdefabcdefabcdefabcdefab";
-        let missing_revision = stop_signal(Some(json!({
+        let missing_revision = stop_signal(json!({
             "id": id,
             "progress": {"terminal_steps": 0, "total_steps": 1},
             "current_step": {"status": "in_progress"},
-        })))
+        }))
         .unwrap();
         assert_eq!(
             missing_revision.next_action.as_deref(),

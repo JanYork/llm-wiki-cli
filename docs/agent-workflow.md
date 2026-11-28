@@ -48,6 +48,16 @@ uninstalled. Active actionable Plans may use one-shot `Stop` or verified
 `stop_hook_active` guard prevents recursion; do not simulate this on other hosts.
 Status reports identity quality separately from installed events as
 `exact_child`, `root_only`, or `unavailable`; incomplete identity fails closed.
+
+Session boundaries report graph readiness and the number of pending Sync sessions.
+Setup and project-wide Sync, Work, Changeset and Ingest actions require matching
+prompt intent. Bound Plan/Todo continuity and shared-store integrity notices
+retain their lifecycle delivery. A read-only interview and a link to an external
+Wiki do not request setup. For a diagnostic replay, pass the same native JSON
+on stdin to `lwc agent hook --agent TARGET --event EVENT --explain`. Filtering
+reasons use stderr and omit prompt text, paths and identifiers. The host receives
+its normal stdout envelope.
+
 Install, refresh, and uninstall
 operate on exact LWC-owned entries inside a hook group or named hook while
 preserving user siblings and unrelated shared-target entries.
@@ -684,8 +694,9 @@ Plan/Todo command. After validation, call `brief` before mutation. Hook output o
 constraints, verification text, results, blockers, evidence, and Todo cue/detail text;
 the Hook never mutates task state.
 For Todo, `todo.reminders` appears only when Todo is enabled and tracked due open items exist.
-It contains at most the three oldest-created due items and `omitted_reminders`; each
-entry is limited to ID, bounded title, direct parent ID, and normalized target time.
+It contains at most three due items and `omitted_reminders`. Each entry identifies
+its scope, ID, bounded title and target time. The parent ID is visible when the
+same context also tracks the parent.
 
 ## Portable Memory Archives
 

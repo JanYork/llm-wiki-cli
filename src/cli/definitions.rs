@@ -884,6 +884,9 @@ enum AgentCommand {
         /// Print raw context for hosts whose command hooks consume stdout directly.
         #[arg(long)]
         raw: bool,
+        /// Explain signal filtering on stderr, preserving the native stdout envelope.
+        #[arg(long)]
+        explain: bool,
     },
 }
 

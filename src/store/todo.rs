@@ -279,7 +279,11 @@ impl Store {
             |row| row.get::<_, i64>(0),
         )? as usize;
         let mut statement = self.conn.prepare(
-            "SELECT t.id,t.title,t.parent_id,t.target_at FROM agent_todo_tracks a JOIN todo_items t ON t.id=a.todo_id WHERE a.context_id=?1 AND t.state='open' AND t.target_at IS NOT NULL AND t.target_at<=STRFTIME('%Y-%m-%dT%H:%M:%fZ','now') ORDER BY t.created_at,t.id LIMIT ?2",
+            "SELECT t.id,t.title,parent_track.todo_id,t.target_at
+             FROM agent_todo_tracks a JOIN todo_items t ON t.id=a.todo_id
+             LEFT JOIN agent_todo_tracks parent_track ON parent_track.context_id=a.context_id
+                 AND parent_track.todo_id=t.parent_id
+             WHERE a.context_id=?1 AND t.state='open' AND t.target_at IS NOT NULL AND t.target_at<=STRFTIME('%Y-%m-%dT%H:%M:%fZ','now') ORDER BY t.created_at,t.id LIMIT ?2",
         )?;
         let reminders = statement
             .query_map(params![context, limit as i64], |row| {

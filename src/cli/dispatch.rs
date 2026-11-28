@@ -988,8 +988,8 @@ fn run(mut cli: Cli) -> Result<Value> {
                     location.map(Into::into),
                     yes,
                 ),
-                AgentCommand::Hook { agent, event, raw } => {
-                    let value = crate::agent::hook(agent.into(), &event, cli.scope, &cwd);
+                AgentCommand::Hook { agent, event, raw, explain } => {
+                    let value = crate::agent::hook(agent.into(), &event, cli.scope, &cwd, explain);
                     if raw {
                         print!("{}", value.as_str().unwrap_or_default());
                         Ok(Value::Null)
