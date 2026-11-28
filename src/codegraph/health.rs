@@ -102,7 +102,7 @@ pub(super) fn observe(paths: &Paths, source: &Path) -> Value {
             "SELECT (SELECT count(*) FROM unresolved_refs WHERE status='pending'),
                     EXISTS(SELECT 1 FROM unresolved_refs WHERE status='failed')",
             [],
-            |r| Ok((r.get::<_, u64>(0)?, r.get::<_, bool>(1)?)),
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?)),
         )?;
         pending = Some(counts.0);
         unmatched = Some(counts.1);

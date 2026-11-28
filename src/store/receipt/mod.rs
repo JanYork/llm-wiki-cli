@@ -358,12 +358,12 @@ impl Store {
                 .collect(),
         };
         let logical_bytes = memory_logical_bytes(&input)?;
-        let used: u64 = tx.query_row(
+        let used: i64 = tx.query_row(
             "SELECT logical_bytes FROM memory_state WHERE id=1",
             [],
             |r| r.get(0),
         )?;
-        if used.saturating_add(logical_bytes as u64) > max_bytes {
+        if u64::try_from(used).unwrap_or(u64::MAX).saturating_add(logical_bytes as u64) > max_bytes {
             return Err(AppError::new(
                 "receipt_capacity",
                 "insufficient Memory capacity for a pinned receipt",
