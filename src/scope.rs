@@ -449,11 +449,14 @@ pub(crate) fn git_boundary<'a>(start: &'a Path, limit: Option<&Path>) -> Result<
 /// retain the existing explicit root / nearest Wiki convention.
 pub(crate) fn code_store(cwd: &Path) -> Result<StorePath> {
     let configured = configured_project_paths(cwd)?;
-    let limit = configured.as_ref().map(|(_, root)| root.as_path());
-    if let Some(root) = git_boundary(cwd, limit)? {
+    let (cwd, limit) = match configured {
+        Some((cwd, root)) => (cwd, Some(root)),
+        None => (cwd.canonicalize()?, None),
+    };
+    if let Some(root) = git_boundary(&cwd, limit.as_deref())? {
         return Ok(StorePath::new(Scope::Project, project_store_path(root)));
     }
-    init_store_path(Scope::Project, cwd)
+    init_store_path(Scope::Project, &cwd)
 }
 
 fn inspect_store_path(path: &Path, project_root: Option<&Path>) -> Result<bool> {

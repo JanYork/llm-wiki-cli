@@ -487,14 +487,8 @@ fn doctor_distinguishes_root_external_and_nested_worktree_versions() {
     };
     git(&main, &["init", "-q"]);
     git(&main, &["commit", "--allow-empty", "-qm", "main"]);
-    git(
-        &main,
-        &["worktree", "add", "--detach", nested.to_str().unwrap()],
-    );
-    git(
-        &main,
-        &["worktree", "add", "--detach", external.to_str().unwrap()],
-    );
+    git(&main, &["worktree", "add", "--detach", ".worktrees/nested"]);
+    git(&main, &["worktree", "add", "--detach", "../external"]);
     git(&nested, &["commit", "--allow-empty", "-qm", "nested"]);
     w.init();
     let owner = w.ok(&["doctor"]);

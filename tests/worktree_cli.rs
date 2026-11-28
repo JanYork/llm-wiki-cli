@@ -56,8 +56,8 @@ impl World {
         fs::write(main.join("tracked.rs"), "old").unwrap();
         git(&main, &["add", "tracked.rs"]);
         git(&main, &["commit", "-qm", "first"]);
-        for path in [&external, &nested] {
-            git(&main, &["worktree", "add", "--detach", arg(path), "HEAD"]);
+        for path in ["../external checkout", ".worktrees/nested"] {
+            git(&main, &["worktree", "add", "--detach", path, "HEAD"]);
         }
         fs::write(main.join("tracked.rs"), "new").unwrap();
         git(&main, &["commit", "-qam", "second"]);
@@ -166,8 +166,8 @@ fn checkout_selects_its_own_index_even_while_reading_shared_knowledge() {
         let read = w.ok(&cwd, &[shared[0], shared[1], "memory", "show", &event]);
         assert_eq!(read["event"]["context"], "main-only");
         assert_eq!(
-            read["wiki_binding"]["database"],
-            json!(w.main.join(".lwc/wiki.db"))
+            Path::new(read["wiki_binding"]["database"].as_str().unwrap()),
+            w.main.join(".lwc").join("wiki.db")
         );
         assert_eq!(read["wiki_binding"]["access"], "read_only");
         let status = w.ok(&cwd, &[shared[0], shared[1], "cg", "status"]);

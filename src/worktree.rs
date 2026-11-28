@@ -29,8 +29,7 @@ fn git(cwd: &Path, args: &[&str]) -> Result<Vec<u8>> {
     }
     let output = cmd
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .arg("-C")
-        .arg(cwd)
+        .current_dir(cwd)
         .args(args)
         .output()?;
     if !output.status.success() {

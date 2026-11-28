@@ -39,8 +39,7 @@ fn git(directory: &Path, args: &[&str]) -> Option<String> {
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_COMMON_DIR")
-        .arg("-C")
-        .arg(directory)
+        .current_dir(directory)
         .args(args)
         .output()
         .ok()?;

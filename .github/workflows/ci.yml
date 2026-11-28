@@ -105,5 +105,5 @@ jobs:
         with:
           key: windows-codegraph
 
-      - name: Test Windows CodeGraph path forwarding
-        run: cargo test --locked --test codegraph_cli_windows --test agent_cli_windows
+      - name: Test Windows paths and multi-worktree workflows
+        run: cargo test --locked --no-fail-fast --test codegraph_cli_windows --test agent_cli_windows --test agent_ux_cli --test worktree_cli --test receipt_cli --test version_matrix_cli
