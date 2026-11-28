@@ -5,6 +5,7 @@ Optionally pass --runtime /path/to/v1.5.0-lwc.1/darwin-arm64 for offline use.
 """
 
 import argparse
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -66,7 +67,7 @@ def run(lwc, runtime, root):
 
     def indexed(name, digest):
         # Check actual indexed symbols and file bytes in one read-only snapshot.
-        with sqlite3.connect(db, uri=True, timeout=1) as connection:
+        with closing(sqlite3.connect(db, uri=True, timeout=1)) as connection:
             return connection.execute("""
                 SELECT count(*) FROM files JOIN nodes ON nodes.file_path = files.path
                 WHERE files.path = 'fixture.ts' AND files.content_hash = ? AND nodes.name = ?
@@ -94,7 +95,7 @@ def run(lwc, runtime, root):
         wait_for("shared daemon watcher", lambda: "File watcher active" in read_log(log))
         daemon = json.loads(pidfile.read_text())
         identity = f"pid {daemon['pid']}, v{daemon['version']}"
-        assert daemon["version"].endswith("+lwc.watch.1")
+        assert daemon["version"].endswith("+lwc.watch.2")
         wait_for("both clients attached to the same daemon",
                  lambda: all(identity in read_log(path) for path in logs))
         warm = edit("warmWatcher")
@@ -125,7 +126,12 @@ def run(lwc, runtime, root):
         assert 25 <= latency <= 40, f"Unexpected capped retry latency {latency:.2f}s"
 
         for name in ("afterRecoveryOne", "afterRecoveryTwo"):
+            previous = file.stat()
             digest = edit(name)
+            if name == "afterRecoveryTwo":
+                # Both names have the same length. Pin the old timestamp so
+                # even nanosecond-resolution filesystems reproduce the miss.
+                os.utime(file, ns=(previous.st_atime_ns, previous.st_mtime_ns))
             wait_for(name, lambda: indexed(name, digest))
             print(f"{name} indexed sha256={digest}", flush=True)
         evidence = read_log(log)

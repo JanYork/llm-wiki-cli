@@ -3,6 +3,41 @@ use rusqlite::OptionalExtension;
 
 const BUILD_RECEIPT: &str = "lwc-full-build.json";
 
+// The pinned daemon records state transitions here. Report the latest
+// observed transition, without implying the process is still alive.
+fn last_watcher_event(index: &Path) -> Option<&'static str> {
+    use std::io::{Seek, SeekFrom};
+    let path = index.join("daemon.log");
+    let metadata = fs::symlink_metadata(&path).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    let mut file = fs::File::open(path).ok()?;
+    file.seek(SeekFrom::Start(metadata.len().saturating_sub(16384)))
+        .ok()?;
+    let mut bytes = Vec::new();
+    file.take(16384).read_to_end(&mut bytes).ok()?;
+    String::from_utf8_lossy(&bytes)
+        .lines()
+        .rev()
+        .find_map(|line| {
+            let (_, message) = line.split_once("[CodeGraph MCP] ")?;
+            if message.starts_with("File watcher degraded") {
+                Some("degraded")
+            } else if message.contains("watcher retrying automatically")
+                || message.starts_with("Writer lock retry interval capped")
+            {
+                Some("waiting_for_writer")
+            } else if message.starts_with("File watcher active")
+                || message.starts_with("Watcher recovered after writer lock")
+            {
+                Some("active")
+            } else {
+                None
+            }
+        })
+}
+
 #[derive(Serialize, Deserialize)]
 struct FullBuild {
     checkout: PathBuf,
@@ -147,10 +182,19 @@ pub(super) fn observe(paths: &Paths, source: &Path) -> Value {
     let mut marker = None;
     let mut successful_refresh = None;
     let mut recorded_build = None;
+    let mut watcher = None;
     let mut pending = None;
     let mut unmatched = None;
     let observation = (|| -> Result<()> {
         validate_index(paths)?;
+        if paths.external.is_none() {
+            watcher = last_watcher_event(&paths.index);
+            match watcher {
+                Some("degraded") => reasons.push("watcher_degraded"),
+                Some("waiting_for_writer") => reasons.push("watcher_waiting_for_writer"),
+                _ => (),
+            }
+        }
         let receipt = paths.index.join(BUILD_RECEIPT);
         if paths.external.is_none()
             && fs::symlink_metadata(&receipt).is_ok_and(|m| m.is_file() && m.len() <= 8192)
@@ -215,6 +259,8 @@ pub(super) fn observe(paths: &Paths, source: &Path) -> Value {
     let relationship = if reasons.is_empty() {
         "complete"
     } else if mismatch
+        || matches!(watcher, Some("degraded" | "waiting_for_writer"))
+        || reasons.contains(&"writer_lock_present")
         || pending.is_some_and(|n| n > 0)
         || unmatched == Some(true)
         || matches!(marker.as_deref(), Some("indexing" | "partial" | "failed"))
@@ -235,6 +281,7 @@ pub(super) fn observe(paths: &Paths, source: &Path) -> Value {
         "git_root": git_root, "source_head": head, "index_checkout": paths.project, "index_root": paths.index,
         "indexed_commit": indexed_commit, "indexed_commit_scope":"last_complete_full_build",
         "last_observed_full_build":recorded_build, "index_state": marker,
+        "last_observed_watcher_event":watcher,
         "relationship_scope": "native_index_only", "relationship_completeness": relationship,
         "pending_references": pending, "has_unmatched_references": unmatched,
         "last_successful_refresh": last_successful_refresh, "refresh_scope": "last_recorded_complete_full_index",

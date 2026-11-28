@@ -1830,6 +1830,23 @@ fn codegraph_health_agrees_across_cli_mcp_and_hook_for_interrupted_go_index() {
     );
     conn.execute("UPDATE project_metadata SET value='complete'", [])
         .unwrap();
+    let watcher_log = index.join("daemon.log");
+    fs::write(
+        &watcher_log,
+        "[CodeGraph MCP] File watcher degraded: auto-sync disabled\n",
+    )
+    .unwrap();
+    let degraded = parse(cli(&["cg", "inspect"]));
+    assert_eq!(
+        degraded["health"]["last_observed_watcher_event"],
+        "degraded"
+    );
+    assert_eq!(degraded["health"]["state"], "degraded");
+    fs::write(
+        &watcher_log,
+        "[CodeGraph MCP] Watcher recovered after writer lock.\n",
+    )
+    .unwrap();
     let recovered = parse(cli(&["cg", "--require-complete", "status"]));
     assert_eq!(recovered["health"]["state"], "ready");
     assert!(recovered["health"]["last_successful_refresh"].is_string());
