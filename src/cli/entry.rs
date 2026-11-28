@@ -1,6 +1,18 @@
 pub fn main() {
     let cli = Cli::parse();
-    let selected_space=if matches!(&cli.command,Command::Doctor {..} | Command::Agent {command:AgentCommand::Hook {..}} | Command::Cloud {..} | Command::Recovery {..}) {None}else{cli.selected_space.clone().or_else(||if cli.scope==Scope::Project && supports_space(&cli.command){std::env::current_dir().ok().and_then(|cwd|crate::replica::project_binding(&cwd).ok().flatten())}else{None})};
+    let passive = matches!(&cli.command,
+        Command::Doctor { .. } | Command::Storage { .. } |
+        Command::Agent { command: AgentCommand::Hook { .. } } |
+        Command::Cloud { .. } | Command::Recovery { .. });
+    let selected_space = if passive {
+        None
+    } else {
+        cli.selected_space.clone().or_else(|| {
+            if cli.scope == Scope::Project && supports_space(&cli.command) {
+                std::env::current_dir().ok().and_then(|cwd| crate::replica::project_binding(&cwd).ok().flatten())
+            } else { None }
+        })
+    };
     let full = cli.full || !matches!(&cli.command, Command::Plan { .. } | Command::Remember { .. });
     match run(cli) {
         Ok(Value::Null) => {}

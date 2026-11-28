@@ -1,7 +1,7 @@
 use crate::{
     codegraph,
     error::{AppError, Result},
-    scope::{Scope, StorePath},
+    scope::StorePath,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -144,13 +144,17 @@ struct State {
     state: String,
 }
 
-pub(crate) fn sample(store: &StorePath, since: Option<&Path>) -> Result<Value> {
+pub(crate) fn sample(
+    store: &StorePath,
+    checkout: Option<&StorePath>,
+    since: Option<&Path>,
+) -> Result<Value> {
     const SCHEMA: &str = "lwc.storage/v1";
     let root = crate::scope::database_runtime_root(&store.path)?;
     let mut layers = BTreeMap::new();
     database_files(&mut layers, "wiki", &store.path)?;
-    let index = if store.scope == Scope::Project {
-        let index = codegraph::index_directory(store)?;
+    let index = if let Some(checkout) = checkout {
+        let index = codegraph::index_directory(checkout)?;
         if let Ok(meta) = fs::symlink_metadata(&index)
             && !meta.is_dir()
         {

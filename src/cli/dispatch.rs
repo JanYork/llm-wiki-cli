@@ -206,7 +206,10 @@ fn run(mut cli: Cli) -> Result<Value> {
             changeset::reject_selector(selected_changeset.as_deref(), "storage")?;
             ensure_scope_supported(cli.scope, false, "storage")?;
             let store = init_store_path(cli.scope, &cwd)?;
-            crate::storage::sample(&store, since.as_deref())
+            let checkout = if cli.scope == Scope::Project {
+                crate::scope::checkout_store(&cwd, true)?.map(|path| StorePath::new(Scope::Project, path))
+            } else { None };
+            crate::storage::sample(&store, checkout.as_ref(), since.as_deref())
         }
         Command::Work { command } => {
             ensure_scope_supported(cli.scope, false, "work")?;
@@ -1901,7 +1904,7 @@ fn run(mut cli: Cli) -> Result<Value> {
 
 fn supports_space(command:&Command)->bool {
     matches!(command,
-            Command::Doctor {..} | Command::Discussion {..} | Command::View {..} | Command::Changeset {..} | Command::Work {..} |
+            Command::Doctor {..} | Command::Storage {..} | Command::Discussion {..} | Command::View {..} | Command::Changeset {..} | Command::Work {..} |
             Command::Schema {..} | Command::Purpose {..} | Command::Source {..} |
             Command::Page {..} | Command::Tag {..} | Command::Todo {..} | Command::Plan {..} |
             Command::Compress {..} | Command::Merge {..} | Command::Load {..} | Command::Ingest {..} |
