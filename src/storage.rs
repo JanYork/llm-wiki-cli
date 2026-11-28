@@ -75,13 +75,50 @@ fn measure(root: &Path, mut regular: impl FnMut(&Path, u64)) -> Result<Layer> {
     Ok(layer)
 }
 
+fn sidecar(db: &Path, suffix: &str) -> PathBuf {
+    let mut name = db.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+// SQLite's documented native-endian wal-index header (sqlite.org/walformat.html).
+// A rotated WAL, partial checkpoint or unsupported VFS can make it unavailable.
+fn watermark(db: &Path) -> Option<Value> {
+    fn header<const N: usize>(path: &Path) -> Option<[u8; N]> {
+        if !fs::symlink_metadata(path).ok()?.is_file() {
+            return None;
+        }
+        let mut bytes = [0; N];
+        fs::File::open(path).ok()?.read_exact(&mut bytes).ok()?;
+        Some(bytes)
+    }
+    let shm = sidecar(db, "-shm");
+    let index = header::<100>(&shm)?;
+    let wal = header::<32>(&sidecar(db, "-wal"))?;
+    let word = |i: usize| u32::from_ne_bytes(index[i..i + 4].try_into().unwrap());
+    if index[..48] != index[48..96]
+        || word(0) != 3_007_000
+        || index[12] != 1
+        || index[32..40] != wal[16..24]
+        || !matches!(&wal[..4], b"\x37\x7f\x06\x82" | b"\x37\x7f\x06\x83")
+    {
+        return None;
+    }
+    let (mut a, mut b) = (0u32, 0u32);
+    for i in (0..40).step_by(8) {
+        a = a.wrapping_add(word(i)).wrapping_add(b);
+        b = b.wrapping_add(word(i + 4)).wrapping_add(a);
+    }
+    let (committed, copied) = (word(16), word(96));
+    if (a, b) != (word(40), word(44)) || copied > committed || header::<100>(&shm)? != index {
+        return None;
+    }
+    Some(json!({"source": shm, "committed_frames": committed, "backfilled_frames": copied}))
+}
+
 fn database_files(layers: &mut BTreeMap<String, Layer>, prefix: &str, db: &Path) -> Result<()> {
     for (label, suffix) in [("db", ""), ("wal", "-wal"), ("shm", "-shm")] {
-        let path = PathBuf::from({
-            let mut name = db.as_os_str().to_owned();
-            name.push(suffix);
-            name
-        });
+        let path = sidecar(db, suffix);
         let layer = match fs::symlink_metadata(&path) {
             Ok(meta) if meta.is_file() => Layer {
                 files: 1,
@@ -199,7 +236,9 @@ pub(crate) fn sample(store: &StorePath, since: Option<&Path>) -> Result<Value> {
         "measurement": "logical regular-file bytes (stat), non-atomic sample",
         "layers": layers, "comparison": comparison, "work_states": states,
         "work_state_files": states.values().sum::<u64>(),
-        "sqlite": {"checkpoint_watermark": null, "lock_owner": null, "source": "filesystem metadata only"},
+        "sqlite": {"wiki_watermark": watermark(&store.path),
+            "codegraph_watermark": index.as_ref().and_then(|i| watermark(&i.join("codegraph.db"))),
+            "lock_owner": null, "lock_source": "not probed"},
         "retention": {"wiki_db": "authoritative", "wiki_wal": "may contain committed transactions",
             "wiki_shm": "live SQLite coordination", "codegraph_db": "rebuildable from checkout",
             "codegraph_wal": "active index transactions", "codegraph_shm": "live SQLite coordination",

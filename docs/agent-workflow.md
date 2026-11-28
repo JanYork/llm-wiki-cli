@@ -614,7 +614,10 @@ lwc storage --since /tmp/lwc-storage-before.json
 ```
 
 Compare samples from the same store and index. A WAL can hold committed data.
-Checkpoint progress and lock ownership remain unknown from file sizes alone.
+When the two wal-index header copies agree, their checksum is valid, and the
+WAL salt matches, the sample includes committed and backfilled frame counts.
+Missing or changing headers yield an unknown watermark. Lock ownership remains
+unknown. [SQLite WAL-index format](https://sqlite.org/walformat.html)
 
 The FTS5 table is contentless: canonical source and page text is stored once in
 the normal tables, while FTS retains only its index. To reclaim a WAL during an
