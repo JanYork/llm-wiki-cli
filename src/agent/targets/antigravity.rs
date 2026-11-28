@@ -70,6 +70,7 @@ impl AgentTarget for AntigravityTarget {
         native_uninstall(self, environment, self.paths(environment))
     }
     fn configure(&self, paths: &TargetPaths, options: InstallOptions) -> Result<()> {
+        install::ensure_rule_frontmatter(self.id(), paths)?;
         install::configure_standard(self.id(), paths, options)?;
         install::install_antigravity_plugin(paths)
     }

@@ -528,9 +528,15 @@ fn hint_quality() -> (f64, f64, usize, usize, Vec<String>) {
     });
     let sizing = TestWorld::new();
     sizing.ok(&["init"]);
-    let logical_bytes = sizing.remember(&pressure_capsule)["event"]["logical_bytes"]
+    let sizing_receipt = sizing.ok(&[
+        "--full",
+        "remember",
+        "--json",
+        &pressure_capsule.to_string(),
+    ]);
+    let logical_bytes = sizing_receipt["event"]["logical_bytes"]
         .as_u64()
-        .unwrap();
+        .expect("the full receipt includes the recorded event's logical size");
     let pressure = TestWorld::new();
     pressure.ok(&["init"]);
     let max_bytes = (logical_bytes * 100 / 85).to_string();

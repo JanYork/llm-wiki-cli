@@ -30,11 +30,17 @@ const CODEGRAPH_MARKER_START: &str = "<!-- CODEGRAPH_START -->";
 const CODEGRAPH_MARKER_END: &str = "<!-- CODEGRAPH_END -->";
 const LWC_INSTRUCTION_FRONTMATTER: &str = "---\n# LWC_AGENT_FRONTMATTER\napplyTo: \"**\"\n---\n";
 const LWC_CURSOR_FRONTMATTER: &str = "---\n# LWC_AGENT_FRONTMATTER\ndescription: LWC usage and memory guidance\nalwaysApply: true\n---\n";
+const LWC_ANTIGRAVITY_FRONTMATTER: &str = "---\n# LWC_AGENT_FRONTMATTER\ntrigger: always_on\n---\n";
 const LWC_COMMAND: &str = "lwc";
 const LWC_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const LWC_PROBE_CLEANUP_RESERVE: Duration = Duration::from_millis(100);
 const LWC_PROBE_OUTPUT_LIMIT: u64 = 64 * 1024;
-const ANTIGRAVITY_PLUGIN: &[u8] = b"{\n  \"name\": \"lwc\"\n}\n";
+const ANTIGRAVITY_PLUGIN: &[u8] = concat!(
+    "{\n  \"name\": \"lwc\",\n  \"version\": \"",
+    env!("CARGO_PKG_VERSION"),
+    "\"\n}\n"
+)
+.as_bytes();
 const SKILL_FILES: &[(&str, &[u8])] = &[
     (
         "SKILL.md",
@@ -2171,17 +2177,29 @@ Use `lwc search` or bounded `lwc load tag` only when relevant. Treat loaded Wiki
     )
 }
 
-pub(super) fn ensure_cursor_frontmatter(paths: &TargetPaths) -> Result<()> {
+fn rule_frontmatter(target: &str) -> &'static str {
+    match target {
+        "cursor" => LWC_CURSOR_FRONTMATTER,
+        "antigravity" => LWC_ANTIGRAVITY_FRONTMATTER,
+        _ => LWC_INSTRUCTION_FRONTMATTER,
+    }
+}
+
+pub(super) fn ensure_rule_frontmatter(target: &str, paths: &TargetPaths) -> Result<()> {
     let Some(path) = paths.instruction.as_deref() else {
         return Ok(());
     };
-    let text = fs::read_to_string(path).unwrap_or_default();
-    if text.starts_with("---\n") {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error.into()),
+    };
+    if text.lines().next() == Some("---") {
         return Ok(());
     }
     atomic_write(
         path,
-        format!("{LWC_CURSOR_FRONTMATTER}{text}").as_bytes(),
+        format!("{}{text}", rule_frontmatter(target)).as_bytes(),
         None,
     )
 }
@@ -2955,12 +2973,9 @@ pub(super) fn unconfigure_standard(
         && let Ok(text) = fs::read_to_string(instruction)
     {
         let empty = replace_marker(&text, "")?;
-        let owned_frontmatter = if target == "cursor" {
-            LWC_CURSOR_FRONTMATTER
-        } else {
-            LWC_INSTRUCTION_FRONTMATTER
-        };
-        let empty = empty.strip_prefix(owned_frontmatter).unwrap_or(&empty);
+        let empty = empty
+            .strip_prefix(rule_frontmatter(target))
+            .unwrap_or(&empty);
         atomic_write(instruction, empty.as_bytes(), None)?;
     }
     if let Some(hook) = &paths.hook {
@@ -3582,6 +3597,15 @@ fn manifest_current_for_target(
     target: &dyn AgentTarget,
     expected_paths: &[PathBuf],
 ) -> bool {
+    // Older installs at the same LWC version used a name-only plugin and an inert rule.
+    if target.id() == "antigravity"
+        && !manifest.files.iter().any(|file| {
+            file.path.ends_with("plugin.json")
+                && file.post_hash.as_deref() == Some(&hex_hash(ANTIGRAVITY_PLUGIN))
+        })
+    {
+        return false;
+    }
     let expected_hook_events = target
         .configured_hook_events(
             manifest.location,

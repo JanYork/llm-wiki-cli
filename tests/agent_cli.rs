@@ -3263,10 +3263,18 @@ fn antigravity_installs_an_official_plugin_and_preserves_legacy_config() {
             .unwrap()
             .ends_with("/plugins/lwc/skills/using-lwc/SKILL.md")
     }));
-    assert_eq!(
-        serde_json::from_slice::<Value>(&fs::read(plugin.join("plugin.json")).unwrap()).unwrap()["name"],
-        "lwc"
-    );
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(plugin.join("plugin.json")).unwrap()).unwrap();
+    assert_eq!(manifest["name"], "lwc");
+    assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
+    let rule = fs::read_to_string(plugin.join("rules/lwc.md")).unwrap();
+    let metadata = rule
+        .strip_prefix("---\n")
+        .unwrap()
+        .split_once("\n---\n")
+        .unwrap()
+        .0;
+    assert!(metadata.lines().any(|line| line == "trigger: always_on"));
     assert_eq!(result["targets"][0]["lifecycle_hook_mode"], "unsupported");
     assert_eq!(
         result["targets"][0]["installed_hook_events"],
