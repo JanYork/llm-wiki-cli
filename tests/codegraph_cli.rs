@@ -707,7 +707,7 @@ fn bundled_sync_reports_contended_writer_and_runs_after_release() {
     fs::create_dir_all(&home).unwrap();
     fs::write(index.join("codegraph.db"), []).unwrap();
     let fake = temp.path().join("native");
-    fs::write(&fake, "#!/bin/sh\nprintf 'native sync\\n'\n").unwrap();
+    fs::write(&fake, "#!/bin/sh\nprintf 'Already up to date\\n'\n").unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
     let sync = || {
         Command::new(env!("CARGO_BIN_EXE_lwc"))
@@ -732,5 +732,9 @@ fn bundled_sync_reports_contended_writer_and_runs_after_release() {
     fs::remove_file(lock).unwrap();
     let recovered = sync();
     assert!(recovered.status.success());
-    assert_eq!(recovered.stdout, b"native sync\n");
+    assert_eq!(
+        recovered.stdout,
+        b"Incremental scan reported no file changes\n"
+    );
+    assert!(String::from_utf8_lossy(&recovered.stderr).contains("LWC_CODEGRAPH_HEALTH"));
 }

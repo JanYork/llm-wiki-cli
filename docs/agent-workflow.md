@@ -874,6 +874,10 @@ access or share their indexes. MCP `lwc_inspect` (`kind: doctor`) uses the valid
 project path, ignores conflicting ambient project-root selection and reports the
 host workspace. An absent binding is explicit; diagnosis never claims a Plan.
 
+Use `--shared-wiki /absolute/owner-checkout` on a read-only Wiki query or doctor to read a registered worktree family member. Use `lwc worktree preflight --target /absolute/target-checkout` before retiring a tree. Its evidence covers the portable Memory events in the two snapshots.
+
+Bundled full builds record the native completion timestamp. A clean, stable Git checkout also supplies a commit for that full build. A later interrupted build retains the last successful observation separately. The daemon keeps pending edits across writer-lock retries and reports recovery when it can index them.
+
 `lwc cg check FILE... --require-fresh` compares the named files' SHA-256 hashes with
 indexed hashes. `lwc cg --require-fresh --file FILE node SYMBOL` gates a query on
 that same named-file evidence; MCP uses `requireFresh` and `files`. A check reports

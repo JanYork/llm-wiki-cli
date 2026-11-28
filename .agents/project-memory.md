@@ -24,6 +24,7 @@ LWC is an Agent-first Rust CLI that compiles curated documents into a persistent
 - `SECURITY.md`: disclosure and local knowledge/sidecar security boundary.
 - `CONTRIBUTING.md`: local checks, PR expectations, and release-tag rules.
 - `benchmarks/README.md`: benchmark scope, metrics, sanitization, and fair comparison.
+- `docs/engineering-audit-20261128.md`, `docs/evidence-receipts.md`, `docs/role-issue-ledger.md`, `docs/version-matrix.md`: checkout and graph health, read-only storage inspection, versioned evidence, cross-role handoff and multi-repository acceptance.
 - `docs/superpowers/specs/2026-08-09-npm-distribution-design.md`: npm native-binary distribution and release order.
 - `docs/superpowers/specs/2026-08-11-using-lwc-capability-guidance-design.md`: canonical Skill routing and readiness protocol.
 - `docs/superpowers/specs/2026-08-12-lwc-agent-target-capability-matrix.md`: current AgentTarget capability authority; it supersedes the earlier strong/weak classification.

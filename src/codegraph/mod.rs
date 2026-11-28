@@ -168,11 +168,35 @@ pub fn run(store: &StorePath, args: &[OsString]) -> Result<Value> {
     if name == "sync" && paths.external.is_none() && paths.index.exists() {
         validate_index(&paths)?;
         wait_for_sync_lock(&paths.index, Duration::from_secs(2))?;
-        let result = execute(&paths, &forwarded)?;
+        // The bundled scanner's per-file result cannot certify relationship
+        // completeness. Qualify its native message even if the build marker
+        // changes between the scan and the following health observation.
+        let output = configured_command(&paths, &forwarded)?
+            .stderr(Stdio::inherit())
+            .output()?;
+        let native = String::from_utf8_lossy(&output.stdout);
+        io::stdout().write_all(
+            native
+                .replace(
+                    "Already up to date",
+                    "Incremental scan reported no file changes",
+                )
+                .as_bytes(),
+        )?;
+        if !output.status.success() {
+            return Err(AppError::new("codegraph_exit", "upstream process exited")
+                .with_details(json!({"exit_code":output.status.code().unwrap_or(1)})));
+        }
         // The native sync suppresses lock-acquisition failures. A writer may
         // have arrived since preflight, so don't certify an ambiguous success.
         wait_for_sync_lock(&paths.index, Duration::ZERO)?;
-        return Ok(result);
+        if !args.iter().any(|arg| arg == "-q" || arg == "--quiet") {
+            let health = health::observe(&paths, &paths.project);
+            if health["state"] != "ready" {
+                eprintln!("LWC_CODEGRAPH_HEALTH {health}");
+            }
+        }
+        return Ok(Value::Null);
     }
     if name == "index" {
         return health::full_build(&paths, &forwarded);
