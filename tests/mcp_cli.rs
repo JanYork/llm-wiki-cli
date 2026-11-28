@@ -1576,6 +1576,18 @@ fn doctor_uses_the_validated_checkout_despite_an_ambient_root() {
         replies[0]["result"]["structuredContent"]["project"]["checkout"],
         project.canonicalize().unwrap().to_string_lossy().as_ref()
     );
+    let access = &replies[0]["result"]["structuredContent"]["access"];
+    assert_eq!(access["observed_entry"], "lwc_inspect");
+    let cli = Command::new(env!("CARGO_BIN_EXE_lwc"))
+        .current_dir(&project)
+        .env("HOME", &home)
+        .env_remove("LWC_PROJECT_ROOT")
+        .arg("doctor")
+        .output()
+        .unwrap();
+    let cli: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(cli["access"]["native_tool_visibility"], "unknown");
+    assert_eq!(cli["access"]["lwc_memory_store"], access["lwc_memory_store"]);
     assert!(!outside.join(".lwc").exists());
     assert!(!project.join(".lwc").exists());
 }

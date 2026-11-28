@@ -1500,6 +1500,14 @@ fn doctor_for_store(
     store: &StorePath,
 ) -> Result<Value> {
     let mut value = readiness_for_store(None, None, store)?;
+    value["access"] = json!({
+        "observed_entry": "cli",
+        "native_tool_visibility": "unknown",
+        "cli_entry": "lwc doctor --verbose",
+        "inspect_client_configuration": "lwc agent status --target auto --location global",
+        "lwc_memory_store": store.path,
+        "client_file_memory": "managed separately by the client"
+    });
     let checkout = store.path.parent().unwrap().parent().unwrap();
     let git = |args: &[&str]| -> Option<String> {
         let output = std::process::Command::new("git")

@@ -495,6 +495,8 @@ fn call_tool_dispatch(
                         let mut result =
                             crate::agent::doctor_explicit(&project, args.context.as_deref())?;
                         result["mcp_workspace"] = json!(workspace);
+                        result["access"]["observed_entry"] = json!("lwc_inspect");
+                        result["access"]["native_tool_visibility"] = json!("lwc_inspect observed");
                         Ok(result)
                     }
                     _ => Err(AppError::new(
