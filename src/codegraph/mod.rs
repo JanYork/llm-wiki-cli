@@ -358,6 +358,10 @@ struct Paths {
     asset: String,
 }
 
+pub(crate) fn index_directory(store: &StorePath) -> Result<PathBuf> {
+    Ok(Paths::new(store)?.index)
+}
+
 impl Paths {
     fn new(store: &StorePath) -> Result<Self> {
         let lwc = store

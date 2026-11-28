@@ -21,6 +21,7 @@ mod scope;
 mod secret_scan;
 pub mod segment;
 mod source_diff;
+mod storage;
 mod store;
 mod sync;
 mod sync_git;

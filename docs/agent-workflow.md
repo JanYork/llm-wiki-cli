@@ -601,6 +601,21 @@ lwc maintenance reindex
 
 ## Storage maintenance
 
+Use `lwc storage` to measure a project's Wiki and selected code index. The
+command reads file metadata and Work state files without opening SQLite or
+starting maintenance. It reports logical bytes per layer, WAL and SHM sizes,
+checkpoint files, and counts of queued, running and terminal Work states.
+Unrecognized or unreadable state files count as unknown. The sample covers the
+listed layers. Concurrent writes may be visible at different points in the walk.
+
+```bash
+lwc storage > /tmp/lwc-storage-before.json
+lwc storage --since /tmp/lwc-storage-before.json
+```
+
+Compare samples from the same store and index. A WAL can hold committed data.
+Checkpoint progress and lock ownership remain unknown from file sizes alone.
+
 The FTS5 table is contentless: canonical source and page text is stored once in
 the normal tables, while FTS retains only its index. To reclaim a WAL during an
 idle maintenance window:

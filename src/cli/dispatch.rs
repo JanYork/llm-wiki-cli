@@ -26,6 +26,7 @@ fn run(mut cli: Cli) -> Result<Value> {
             | Command::Init { .. }
             | Command::Work { .. }
             | Command::WorkRun { .. }
+            | Command::Storage { .. }
             | Command::UpdateCheck
             | Command::Cg { .. }
             | Command::Doctor { .. }
@@ -192,6 +193,12 @@ fn run(mut cli: Cli) -> Result<Value> {
                     crate::agent::readiness(&cwd)?;
             }
             Ok(response)
+        }
+        Command::Storage { since } => {
+            changeset::reject_selector(selected_changeset.as_deref(), "storage")?;
+            ensure_scope_supported(cli.scope, false, "storage")?;
+            let store = init_store_path(cli.scope, &cwd)?;
+            crate::storage::sample(&store, since.as_deref())
         }
         Command::Work { command } => {
             ensure_scope_supported(cli.scope, false, "work")?;

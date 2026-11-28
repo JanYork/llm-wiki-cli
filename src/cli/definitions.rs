@@ -210,6 +210,12 @@ enum Command {
         #[arg(long)]
         no_git_exclude: bool,
     },
+    /// Sample local Wiki, CodeGraph, WAL, checkpoints and Work without opening the databases.
+    Storage {
+        /// Compare logical file bytes with an earlier JSON sample from this store.
+        #[arg(long, value_name = "SAMPLE.json")]
+        since: Option<PathBuf>,
+    },
     /// Inspect and control long-running Wiki work.
     Work {
         #[command(subcommand)]
