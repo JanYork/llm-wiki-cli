@@ -33,6 +33,7 @@ mod update;
 mod version_matrix;
 mod view;
 mod work;
+mod worktree;
 
 fn main() {
     cli::main();

@@ -9,12 +9,11 @@ use serde_json::{Value, json};
 use std::{path::Path, process::Command};
 
 pub(crate) fn doctor(cwd: &Path, context: Option<&str>, verbose: bool) -> Result<Value> {
-    let checkout = scope::checkout_store(cwd, true)?.expect("checkout initialization path");
     doctor_for_store(
         cwd,
         context,
         verbose,
-        StorePath::new(Scope::Project, checkout),
+        scope::init_store_path(Scope::Project, cwd)?,
         "cli",
     )
 }
@@ -27,6 +26,10 @@ pub(crate) fn doctor_explicit(project: &Path, context: Option<&str>) -> Result<V
         scope::explicit_project_store(project)?,
         "mcp",
     )
+}
+
+pub(crate) fn worktree_head(directory: Option<&Path>) -> Option<String> {
+    git(directory?, &["rev-parse", "HEAD"])
 }
 
 fn git(directory: &Path, args: &[&str]) -> Option<String> {
@@ -59,7 +62,8 @@ fn doctor_for_store(
         || checkout_store.clone(),
         |path| StorePath::new(Scope::Project, path.clone()),
     );
-    let cg = codegraph::status_at(&checkout_store, cwd, None)?;
+    let graph_store = scope::code_store(cwd)?;
+    let cg = codegraph::status_at(&graph_store, cwd, None)?;
     let mut value = readiness_for_store(cwd, None, None, &wiki, Some(&cg))?;
     value["access"] = json!({
         "observed_entry": if client == "mcp" { "lwc_inspect" } else { "cli" },
@@ -69,7 +73,7 @@ fn doctor_for_store(
         "lwc_memory_store": wiki.path,
         "client_file_memory": "managed separately by the client"
     });
-    let checkout = checkout_store.path.parent().unwrap().parent().unwrap();
+    let checkout = graph_store.checkout();
     let git_root = git(cwd, &["rev-parse", "--show-toplevel"]);
     let git_head = git(cwd, &["rev-parse", "HEAD"]);
     let canonical_git = git_root

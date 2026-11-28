@@ -16,7 +16,7 @@ use std::{
 };
 
 mod doctor;
-pub(crate) use doctor::{doctor, doctor_explicit};
+pub(crate) use doctor::{doctor, doctor_explicit, worktree_head};
 mod identity;
 mod install;
 mod intent;
@@ -199,7 +199,9 @@ fn compile_hook(
                     .saturating_duration_since(Instant::now())
                     .saturating_sub(HOOK_RENDER_RESERVE);
                 if !budget.is_zero()
-                    && let Ok(context) = codegraph::prompt_hook_with_budget(cwd, &prompt, budget)
+                    && let Ok(store) = crate::scope::code_store(cwd)
+                    && let Ok(context) =
+                        codegraph::prompt_hook_with_budget(store.checkout(), &prompt, budget)
                     && !context.trim().is_empty()
                 {
                     contexts.push(context);
@@ -779,7 +781,7 @@ fn readiness_for_store(
     let document_graph_ready = document_graph_projection["status"] == "ready";
     let code_graph = match doctor_graph {
         Some(graph) => graph.clone(),
-        None => codegraph::status_at(store, cwd, None)?,
+        None => codegraph::status_at(&crate::scope::code_store(cwd)?, cwd, None)?,
     };
     ensure_hook_deadline(deadline)?;
     let code_graph_runtime_installed = code_graph["installed"].as_bool().unwrap_or(false);

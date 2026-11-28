@@ -18,6 +18,7 @@ include!("todo.rs");
 include!("plan.rs");
 include!("replica_history.rs");
 include!("sync.rs");
+include!("worktree.rs");
 include!("sync_resolution.rs");
 include!("sync_publish.rs");
 include!("replica_apply.rs");

@@ -146,7 +146,7 @@ Atomic multi-command changes:\n  \
 5. lwc changeset commit <NAME>\n  \
 Use changeset discard before commit, or rollback the exact returned ID before any later live write.\n\n\
 Scopes:\n  \
-project  Use the nearest ancestor .lwc/wiki.db (default).\n  \
+project  Use the nearest .lwc/wiki.db within this Git checkout (default).\n  \
          Set LWC_PROJECT_ROOT to cap discovery and initialization at an authorized root.\n  \
 global   Use ~/.lwc/wiki.db for reusable cross-project knowledge.\n  \
 all      Read project and global stores together; valid only for search and context.\n  \
@@ -161,6 +161,10 @@ struct Cli {
     /// Select an explicitly joined local team space for core memory commands.
     #[arg(long = "space", global = true, value_name = "REFERENCE")]
     selected_space: Option<String>,
+
+    /// Read a registered sibling checkout's Wiki for this invocation only.
+    #[arg(long, global = true, value_name = "CHECKOUT", conflicts_with_all = ["selected_space", "changeset"])]
+    shared_wiki: Option<PathBuf>,
 
     /// Run a supported command against an isolated draft changeset.
     #[arg(long, global = true, value_name = "NAME")]
@@ -189,6 +193,8 @@ enum Command {
     },
     /// Record cross-role work orders, external facts and replay positions.
     Ledger { #[command(subcommand)] command: LedgerCommand },
+    /// Inspect worktree Wiki ownership and event migration coverage without writing.
+    Worktree { #[command(subcommand)] command: WorktreeCommand },
     /// Join and inspect local-first shared spaces.
     Space { #[command(subcommand)] command: SpaceCommand },
     /// Read cloud memory without creating a local replica.
@@ -594,6 +600,21 @@ from 'lwc ledger cursor STREAM'. Positions may be sparse."#)]
     Show { issue_id: String, #[arg(long)] at: Option<chrono::DateTime<chrono::Utc>> },
     /// List distinct work order IDs in the selected project.
     List { #[arg(long,default_value_t=50)] limit: usize, #[arg(long,default_value_t=0)] offset: usize },
+}
+
+#[derive(Subcommand)]
+enum WorktreeCommand {
+    /// Compare this checkout's physical Wiki with an explicitly named family member.
+    #[command(after_help = "Run from the retiring checkout. An existing physical Wiki takes precedence over --shared-wiki. Coverage compares portable memory events (including feedback) at the returned store versions. Use source.read_cwd and evidence[].read_args to read a difference. Repeat after writes.\n\nExamples:\n  lwc --shared-wiki /path/to/main search topic\n  lwc worktree preflight --target /path/to/main --limit 20")]
+    Preflight {
+        #[arg(long, value_name = "CHECKOUT")]
+        target: PathBuf,
+        /// Offset into missing or differing event evidence, ordered by event ID.
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+    },
 }
 
 #[derive(Subcommand)]

@@ -94,6 +94,9 @@ pub fn run(store: &StorePath, args: &[OsString]) -> Result<Value> {
     };
     if name == "serve" {
         if args.len() == 2 && args[1] == "--mcp" {
+            if crate::scope::has_git_marker(&paths.project)? {
+                validate_index(&paths)?;
+            }
             return serve_mcp(&paths, args);
         }
         return Err(AppError::new(
@@ -140,6 +143,9 @@ pub fn run(store: &StorePath, args: &[OsString]) -> Result<Value> {
         }
     }
     validate_project_arguments(&paths, &forwarded)?;
+    if crate::scope::has_git_marker(&paths.project)? && is_index_query(name) {
+        validate_index(&paths)?;
+    }
     if matches!(name, "index" | "sync" | "uninit" | "unlock") {
         if forwarded
             .iter()
@@ -215,6 +221,22 @@ pub(crate) fn query_health(
         return Ok(health::observe(&Paths::new(store)?, source));
     }
     Ok(check_files(store, source, files, require_fresh)?["health"].take())
+}
+
+pub(crate) fn is_index_query(name: &str) -> bool {
+    matches!(
+        name,
+        "status"
+            | "query"
+            | "search"
+            | "node"
+            | "callers"
+            | "callees"
+            | "impact"
+            | "affected"
+            | "explore"
+            | "files"
+    )
 }
 
 fn serve_mcp(paths: &Paths, args: &[OsString]) -> Result<Value> {
@@ -433,15 +455,7 @@ pub(crate) fn index_directory(store: &StorePath) -> Result<PathBuf> {
 
 impl Paths {
     fn new(store: &StorePath) -> Result<Self> {
-        let lwc = store
-            .path
-            .parent()
-            .expect("Wiki database has an .lwc parent");
-        Self::from_project(
-            lwc.parent()
-                .expect("project .lwc has a parent")
-                .to_path_buf(),
-        )
+        Self::from_project(store.checkout().to_owned())
     }
 
     fn from_project(project: PathBuf) -> Result<Self> {
@@ -497,6 +511,9 @@ pub fn prompt_hook_with_budget(project: &Path, prompt: &str, budget: Duration) -
     let deadline = Instant::now() + budget;
     let project = fs::canonicalize(project)?;
     let paths = Paths::from_project(project.clone())?;
+    if crate::scope::has_git_marker(&project)? {
+        validate_index(&paths)?;
+    }
     let command = configured_prompt_hook_command(&paths, &[OsString::from("prompt-hook")])?;
     run_prompt_hook_until(command, &project, prompt, deadline, budget)
 }
@@ -1199,7 +1216,7 @@ pub fn configure(store: &StorePath, executable: Option<&Path>) -> Result<Value> 
         })
         .transpose()?;
     crate::config::update(
-        &store.path,
+        &store.checkout().join(".lwc/wiki.db"),
         crate::config::ConfigPatch {
             codegraph_executable: Some(executable),
             ..Default::default()

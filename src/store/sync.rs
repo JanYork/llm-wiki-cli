@@ -482,20 +482,7 @@ impl Store {
             .query_map([], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for id in ids {
-            let mut event = load_memory_event(&self.conn, &id)?;
-            event.as_object_mut().unwrap().remove("request_id");
-            let mut feedback = self.conn.prepare(
-                "SELECT signal,reason,created_at FROM memory_feedback
-                 WHERE event_id=?1 ORDER BY created_at,id",
-            )?;
-            event["feedback"] = json!(
-                feedback
-                    .query_map([&id], |r| Ok(json!({
-                        "signal": r.get::<_, String>(0)?, "reason": r.get::<_, String>(1)?,
-                        "created_at": r.get::<_, String>(2)?,
-                    })))?
-                    .collect::<rusqlite::Result<Vec<_>>>()?
-            );
+            let event = sync_memory_event_payload(&self.conn, &id)?;
             insert_sync_object(output, "memory", &id, &event)?;
         }
         Ok(())

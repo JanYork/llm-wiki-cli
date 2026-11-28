@@ -1,6 +1,6 @@
 pub fn main() {
     let cli = Cli::parse();
-    let passive = matches!(&cli.command,
+    let passive = cli.shared_wiki.is_some() || matches!(&cli.command,
         Command::Doctor { .. } | Command::Storage { .. } | Command::VersionMatrix { .. } |
         Command::Ledger { command: LedgerCommand::List { .. } | LedgerCommand::Show { .. } | LedgerCommand::Cursor { .. } } |
         Command::Agent { command: AgentCommand::Hook { .. } } |

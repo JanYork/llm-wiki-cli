@@ -503,15 +503,29 @@ fn bindings() -> Result<std::collections::BTreeMap<String, String>> {
         .map_err(|_| AppError::new("invalid_binding", "invalid project-space bindings"))
 }
 pub(crate) fn project_binding(project: &Path) -> Result<Option<String>> {
+    let configured = crate::scope::configured_project_paths(project)?;
+    project_binding_within(project, configured.as_ref().map(|(_, root)| root.as_path()))
+}
+
+pub(crate) fn project_binding_within(
+    project: &Path,
+    boundary: Option<&Path>,
+) -> Result<Option<String>> {
     let project = project.canonicalize()?;
     let values = match bindings() {
         Ok(values) => values,
         Err(error) if error.code == "home_not_set" => return Ok(None),
         Err(error) => return Err(error),
     };
+    if values.is_empty() {
+        return Ok(None);
+    }
     for parent in project.ancestors() {
         if let Some(reference) = values.get(&parent.to_string_lossy().to_string()) {
             return Ok(Some(reference.clone()));
+        }
+        if Some(parent) == boundary || crate::scope::has_git_marker(parent)? {
+            break;
         }
     }
     Ok(None)

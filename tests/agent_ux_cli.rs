@@ -505,10 +505,10 @@ fn doctor_distinguishes_root_external_and_nested_worktree_versions() {
     w.project = nested.clone();
     let report = w.ok(&["doctor", "--verbose"]);
     let project = &report["project"];
-    assert_eq!(project["wiki_selection"], "ancestor_checkout");
-    assert_eq!(project["wiki_database"], owner["project"]["wiki_database"]);
-    assert_eq!(project["cg_index"], owner["project"]["cg_index"]);
-    assert_eq!(project["cg_root"], owner["project"]["cg_root"]);
+    assert_eq!(project["wiki_selection"], "uninitialized");
+    assert_ne!(project["wiki_database"], owner["project"]["wiki_database"]);
+    assert_ne!(project["cg_index"], owner["project"]["cg_index"]);
+    assert_ne!(project["cg_root"], owner["project"]["cg_root"]);
     assert_eq!(
         project["git_root"],
         git(&nested, &["rev-parse", "--show-toplevel"])
@@ -516,9 +516,14 @@ fn doctor_distinguishes_root_external_and_nested_worktree_versions() {
     assert_eq!(project["git_head"], git(&nested, &["rev-parse", "HEAD"]));
     assert_eq!(
         project["cg_checkout_head"],
-        git(&main, &["rev-parse", "HEAD"])
+        git(&nested, &["rev-parse", "HEAD"])
     );
-    assert_eq!(project["git_matches_cg_checkout_head"], false);
+    assert_eq!(project["git_matches_cg_checkout_head"], true);
+    let shared = w.ok(&["--shared-wiki", main.to_str().unwrap(), "doctor", "--verbose"]);
+    assert_eq!(shared["project"]["wiki_selection"], "explicit_shared_read_only");
+    assert_eq!(shared["project"]["wiki_owner_head"], owner["project"]["git_head"]);
+    assert_eq!(shared["project"]["memory_access"]["write"], "unavailable");
+    assert_eq!(shared["project"]["cg_index"], project["cg_index"]);
     assert!(!nested.join(".lwc").exists());
 
     w.project = external.clone();
@@ -566,12 +571,12 @@ fn nested_git_root_cannot_certify_parent_graph_coverage() {
     let error: Value = serde_json::from_slice(&strict.stderr).unwrap();
     assert_eq!(error["error"]["code"], "codegraph_completeness_unproven");
     let health = &error["error"]["details"];
-    assert_eq!(health["pending_references"], 0);
+    assert!(health["pending_references"].is_null());
     assert!(
         health["degradation_reasons"]
             .as_array()
             .unwrap()
-            .contains(&json!("source_checkout_mismatch"))
+            .contains(&json!("codegraph_index_missing"))
     );
-    assert_ne!(health["git_root"], health["index_checkout"]);
+    assert_eq!(health["git_root"], health["index_checkout"]);
 }

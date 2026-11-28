@@ -140,10 +140,10 @@ fn hook_database_uri(database: &Path, query: &str) -> Result<String> {
     } else {
         raw
     };
-    #[cfg(not(windows))]
-    let mut normalized = raw.to_owned();
     #[cfg(windows)]
     let mut normalized = raw.replace('\\', "/");
+    #[cfg(not(windows))]
+    let mut normalized = raw.to_owned();
     if normalized.starts_with("//") {
         return Err(store_hook_unavailable());
     }

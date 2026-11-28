@@ -1,7 +1,7 @@
 use crate::{
     codegraph,
     error::{AppError, Result},
-    scope::{Scope, resolve_explicit_read_store_paths},
+    scope::{Scope, resolve_workspace_read_store_paths},
     store::{SearchGranularity, SearchGrouping, SearchMode, SearchOptions, Store},
 };
 use serde::Deserialize;
@@ -26,6 +26,7 @@ const CODEGRAPH_READ_TOOLS: [&str; 8] = [
 struct ExploreArgs {
     query: String,
     project_path: String,
+    shared_wiki: Option<String>,
     #[serde(default)]
     mode: Option<String>,
     #[serde(default)]
@@ -198,6 +199,32 @@ fn call_tool(
     let selection = params["arguments"]
         .as_object_mut()
         .and_then(|arguments| arguments.remove("space"));
+    if name == "lwc_explore" && params["arguments"].get("sharedWiki").is_some() {
+        if params["arguments"]["sharedWiki"].as_str().is_none()
+            || params["arguments"]["mode"] == "code"
+        {
+            return send_tool_error(
+                output,
+                id,
+                "invalid_arguments",
+                "sharedWiki requires a checkout path and a memory query",
+            );
+        }
+        if selection.is_some()
+            || params["arguments"]["scope"]
+                .as_str()
+                .is_some_and(|scope| scope != "project")
+        {
+            return send_tool_error(
+                output,
+                id,
+                "invalid_arguments",
+                "sharedWiki requires project scope and cannot select a team space",
+            );
+        }
+        params["arguments"]["scope"] = json!("project");
+        return call_tool_dispatch(output, id, Some(&params), workspace, codegraph);
+    }
     let selection = if selection.is_none()
         && params["arguments"]["scope"]
             .as_str()
@@ -207,7 +234,7 @@ fn call_tool(
             params["arguments"]["projectPath"].as_str().unwrap_or(""),
             workspace,
         ) {
-            Ok(path) => match crate::replica::project_binding(&path) {
+            Ok(path) => match crate::replica::project_binding_within(&path, Some(workspace)) {
                 Ok(value) => value.map(Value::String),
                 Err(error) => return send_app_error(output, id, error),
             },
@@ -435,7 +462,8 @@ fn call_tool_dispatch(
                         .map_err(|e| AppError::new("invalid_arguments", e.to_string()))?;
                 let project = validate_project_path(&args.project_path, workspace)
                     .map_err(|(c, m)| AppError::new(c, m))?;
-                let paths = resolve_explicit_read_store_paths(Scope::Project, &project)?;
+                let paths =
+                    resolve_workspace_read_store_paths(Scope::Project, &project, Some(workspace))?;
                 let path = paths.first().ok_or_else(|| {
                     AppError::new("store_not_found", "initialize the project Wiki outside MCP")
                 })?;
@@ -555,10 +583,12 @@ fn call_tool_dispatch(
                         Err(error) => send_app_error(output, id, error),
                     }
                 }
-                Ok((args, project_path)) => match explore(&args, &project_path, codegraph) {
-                    Ok(result) => send_tool_result(output, id, &result),
-                    Err(error) => send_app_error(output, id, error),
-                },
+                Ok((args, project_path)) => {
+                    match explore(&args, &project_path, workspace, codegraph) {
+                        Ok(result) => send_tool_result(output, id, &result),
+                        Err(error) => send_app_error(output, id, error),
+                    }
+                }
                 Err((code, message)) => send_tool_error(output, id, code, &message),
             }
         }
@@ -682,6 +712,7 @@ fn normalize_codegraph_tool(command: &str) -> Result<String> {
 fn explore(
     args: &ExploreArgs,
     project_path: &Path,
+    workspace: &Path,
     codegraph: &mut Option<CodeGraphClient>,
 ) -> Result<Value> {
     let mode = args.mode.as_deref().unwrap_or("memory");
@@ -711,7 +742,20 @@ fn explore(
     };
     let mut stores = Vec::new();
     let mut results = Vec::new();
-    let store_paths = match resolve_explicit_read_store_paths(scope, project_path) {
+    let shared_database = if let Some(owner) = &args.shared_wiki {
+        let owner = validate_project_path(owner, workspace)
+            .map_err(|(code, message)| AppError::new(code, message))?;
+        let db = crate::worktree::Family::within(project_path, &owner, Some(workspace))?
+            .shared_database()?;
+        Some(db)
+    } else {
+        None
+    };
+    let _shared = shared_database
+        .as_ref()
+        .map(|path| crate::scope::select_space(Some(path.clone())));
+    let store_paths = match resolve_workspace_read_store_paths(scope, project_path, Some(workspace))
+    {
         Ok(paths) => paths,
         Err(error) => {
             let code_graph = if mode == "all" {
@@ -736,7 +780,11 @@ fn explore(
     };
     for store_path in store_paths {
         let scope = scope_name(store_path.scope);
-        let store = Store::open_read_only(scope, &store_path.path)?;
+        let store = if args.shared_wiki.is_some() {
+            Store::open_worktree_snapshot(&store_path.path)?
+        } else {
+            Store::open_read_only(scope, &store_path.path)?
+        };
         results.extend(
             store
                 .search_with_options(&args.query, limit, &options)?
@@ -852,14 +900,18 @@ fn explore(
     } else {
         json!({"state": "not_requested"})
     };
-    Ok(json!({
+    let mut result = json!({
         "query": args.query,
         "projectPath": project_path,
         "mode": mode,
         "scope": scope_text,
         "memory": {"state": "ready", "results": results, "pages": pages, "graph": graph},
         "codeGraph": code_graph
-    }))
+    });
+    if let Some(database) = shared_database {
+        result["memory"]["wiki_binding"] = json!({"database":database,"access":"read_only"});
+    }
+    Ok(result)
 }
 
 fn truncate_chars(value: &str, limit: usize) -> String {
@@ -1398,6 +1450,7 @@ fn explore_tool() -> Value {
             "properties": {
                 "query": {"type": "string", "maxLength": 10000},
                 "projectPath": {"type": "string", "maxLength": 4096},
+                "sharedWiki": {"type":"string","maxLength":4096,"description":"Read the Wiki of this registered family checkout within the host workspace; CodeGraph stays at projectPath."},
                 "mode": {"type": "string", "enum": ["memory", "code", "all"], "default": "memory"},
                 "scope": {"type": "string", "enum": ["project", "global", "all"], "default": "all"},
                 "maxDocuments": {"type": "integer", "minimum": 1, "maximum": 20, "default": 8},
@@ -1594,7 +1647,10 @@ fn core_command(value: Value, workspace: &Path) -> Result<Value> {
                 | "ingest"
         )
         || args.args.iter().any(|v| {
-            matches!(v.as_str(), "--scope" | "--space" | "--changeset")
+            matches!(
+                v.as_str(),
+                "--scope" | "--space" | "--changeset" | "--shared-wiki"
+            ) || v.starts_with("--shared-wiki=")
                 || v.starts_with("--scope=")
                 || v.starts_with("--space=")
                 || v.starts_with("--changeset=")

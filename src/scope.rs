@@ -27,6 +27,7 @@ pub struct StorePath {
     pub scope: Scope,
     pub path: PathBuf,
     authority_path: PathBuf,
+    checkout: Option<PathBuf>,
 }
 
 impl StorePath {
@@ -34,6 +35,7 @@ impl StorePath {
         Self {
             scope,
             authority_path: path.clone(),
+            checkout: None,
             path,
         }
     }
@@ -43,11 +45,18 @@ impl StorePath {
             scope: self.scope,
             path,
             authority_path: self.authority_path.clone(),
+            checkout: self.checkout.clone(),
         }
     }
 
     pub(crate) fn authority_path(&self) -> &Path {
         &self.authority_path
+    }
+
+    pub(crate) fn checkout(&self) -> &Path {
+        self.checkout
+            .as_deref()
+            .unwrap_or_else(|| self.authority_path.parent().unwrap().parent().unwrap())
     }
 }
 
@@ -136,10 +145,7 @@ pub(crate) fn selected_source_root() -> Result<Option<PathBuf>> {
 
 pub fn init_store_path(scope: Scope, cwd: &Path) -> Result<StorePath> {
     match scope {
-        Scope::Project => Ok(StorePath::new(
-            Scope::Project,
-            project_store(cwd, true)?.expect("initialization always returns a project path"),
-        )),
+        Scope::Project => Ok(project_store(cwd, true)?.expect("initialization returns a path")),
         Scope::Global => {
             let path = global_store_path()?;
             inspect_store_path(&path, None)?;
@@ -155,7 +161,7 @@ pub fn resolve_store_path(scope: Scope, cwd: &Path) -> Result<StorePath> {
             let path = project_store(cwd, false)?.ok_or_else(|| {
                 store_not_found("no project wiki found from the current directory")
             })?;
-            Ok(StorePath::new(Scope::Project, path))
+            Ok(path)
         }
         Scope::Global => {
             let path = global_store_path()?;
@@ -181,7 +187,7 @@ pub fn resolve_read_store_paths(
 
             let mut stores = Vec::with_capacity(2);
             if let Some(path) = project_store(cwd, false)? {
-                stores.push(StorePath::new(Scope::Project, path));
+                stores.push(path);
             }
 
             let global = global_store_path()?;
@@ -203,10 +209,18 @@ pub fn resolve_explicit_read_store_paths(
     scope: Scope,
     project_path: &Path,
 ) -> Result<Vec<StorePath>> {
+    resolve_workspace_read_store_paths(scope, project_path, None)
+}
+
+pub(crate) fn resolve_workspace_read_store_paths(
+    scope: Scope,
+    project_path: &Path,
+    workspace: Option<&Path>,
+) -> Result<Vec<StorePath>> {
     let project = || -> Result<Option<StorePath>> {
         Ok(match selected_space()? {
             Some(path) => Some(path),
-            None => find_project_store(project_path, None)?,
+            None => find_project_store(project_path, None, workspace)?,
         }
         .map(|path| StorePath::new(Scope::Project, path)))
     };
@@ -236,21 +250,21 @@ fn project_store_path(root: &Path) -> PathBuf {
     root.join(STORE_DIR).join(STORE_FILE)
 }
 
-fn project_store(cwd: &Path, initialize: bool) -> Result<Option<PathBuf>> {
-    if let Some(path) = selected_space()? {
-        return Ok(Some(path));
-    }
-    checkout_store(cwd, initialize)
-}
-
-pub(crate) fn checkout_store(cwd: &Path, initialize: bool) -> Result<Option<PathBuf>> {
+fn project_store(cwd: &Path, initialize: bool) -> Result<Option<StorePath>> {
     let configured = configured_project_paths(cwd)?;
     let (start, boundary, initialization_root) = match configured.as_ref() {
         Some((cwd, root)) => (cwd.as_path(), Some(root.as_path()), root.as_path()),
         None => (cwd, None, cwd),
     };
 
-    let store = find_project_store(start, boundary)?
+    let checkout = git_boundary(start, boundary)?;
+    if let Some(path) = selected_space()? {
+        return Ok(Some(StorePath {
+            checkout: Some(checkout.unwrap_or(initialization_root).to_path_buf()),
+            ..StorePath::new(Scope::Project, path)
+        }));
+    }
+    let store = find_project_store(start, boundary, None)?
         .or_else(|| initialize.then(|| project_store_path(initialization_root)));
     if let Some(path) = store.as_deref() {
         let root = boundary.unwrap_or_else(|| {
@@ -263,10 +277,13 @@ pub(crate) fn checkout_store(cwd: &Path, initialize: bool) -> Result<Option<Path
         }
         inspect_store_path(path, Some(root))?;
     }
-    Ok(store)
+    Ok(store.map(|path| StorePath {
+        checkout: checkout.map(Path::to_path_buf),
+        ..StorePath::new(Scope::Project, path)
+    }))
 }
 
-fn configured_project_paths(cwd: &Path) -> Result<Option<(PathBuf, PathBuf)>> {
+pub(crate) fn configured_project_paths(cwd: &Path) -> Result<Option<(PathBuf, PathBuf)>> {
     let Some(root) = env::var_os(PROJECT_ROOT_ENV) else {
         return Ok(None);
     };
@@ -348,7 +365,11 @@ fn project_root_escape(path: &Path, root: &Path, reason: &str) -> AppError {
     )
 }
 
-fn find_project_store(start: &Path, configured_boundary: Option<&Path>) -> Result<Option<PathBuf>> {
+fn find_project_store(
+    start: &Path,
+    configured_boundary: Option<&Path>,
+    workspace: Option<&Path>,
+) -> Result<Option<PathBuf>> {
     let global = global_store_path().ok();
     let boundary = configured_boundary.or_else(|| {
         global
@@ -379,11 +400,60 @@ fn find_project_store(start: &Path, configured_boundary: Option<&Path>) -> Resul
             }
             found = Some(path);
         }
-        if boundary == Some(candidate) {
+        if boundary == Some(candidate) || workspace == Some(candidate) {
+            break;
+        }
+        if has_git_marker(candidate)? {
+            // Crossing a checkout marker never implicitly selects a parent Wiki.
+            // An exact LWC_PROJECT_ROOT retains its original explicit authority.
+            if let Some(root) = configured_boundary {
+                let explicit = project_store_path(root);
+                if global.as_ref() != Some(&explicit) && inspect_store_path(&explicit, Some(root))?
+                {
+                    if found.is_some() {
+                        return Err(AppError::new(
+                            "project_scope_conflict",
+                            "both the checkout and explicit project root have a Wiki",
+                        ));
+                    }
+                    found = Some(explicit);
+                }
+            }
             break;
         }
     }
     Ok(found)
+}
+
+pub(crate) fn has_git_marker(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path.join(".git")) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub(crate) fn git_boundary<'a>(start: &'a Path, limit: Option<&Path>) -> Result<Option<&'a Path>> {
+    for ancestor in start.ancestors() {
+        if has_git_marker(ancestor)? {
+            return Ok(Some(ancestor));
+        }
+        if Some(ancestor) == limit {
+            break;
+        }
+    }
+    Ok(None)
+}
+
+/// Code selection is independent of Wiki discovery in a Git checkout. Outside Git,
+/// retain the existing explicit root / nearest Wiki convention.
+pub(crate) fn code_store(cwd: &Path) -> Result<StorePath> {
+    let configured = configured_project_paths(cwd)?;
+    let limit = configured.as_ref().map(|(_, root)| root.as_path());
+    if let Some(root) = git_boundary(cwd, limit)? {
+        return Ok(StorePath::new(Scope::Project, project_store_path(root)));
+    }
+    init_store_path(Scope::Project, cwd)
 }
 
 fn inspect_store_path(path: &Path, project_root: Option<&Path>) -> Result<bool> {

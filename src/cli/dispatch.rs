@@ -1,6 +1,6 @@
 fn run(mut cli: Cli) -> Result<Value> {
     let cwd = env::current_dir()?;
-    if cli.selected_space.is_none() && cli.scope==Scope::Project && supports_space(&cli.command){cli.selected_space=crate::replica::project_binding(&cwd)?;}
+    if cli.shared_wiki.is_none() && cli.selected_space.is_none() && cli.scope==Scope::Project && supports_space(&cli.command){cli.selected_space=crate::replica::project_binding(&cwd)?;}
     let selected_changeset = cli.changeset.clone();
     let local_space = if matches!(&cli.command,Command::Cloud {..} | Command::Recovery {..}) {None} else {cli.selected_space.as_deref()};
     let _space_selection = if let Some(space) = local_space {
@@ -13,7 +13,29 @@ fn run(mut cli: Cli) -> Result<Value> {
         Some(crate::scope::select_space(Some(crate::replica::selected_database(space)?)))
     } else { None };
 
-    if !matches!(
+    let shared_read = cli.shared_wiki.is_some();
+    if (shared_read || matches!(&cli.command, Command::Worktree { .. })) && cli.scope != Scope::Project {
+        return Err(AppError::new("scope_not_supported", "worktree operations require project scope"));
+    }
+    let shared_database = if let Some(owner) = cli.shared_wiki.as_deref()
+        && !matches!(&cli.command, Command::Worktree { .. })
+    {
+        if !supports_shared_read(&cli.command) {
+            return Err(AppError::new("shared_wiki_read_only", "--shared-wiki supports only unrecorded Wiki queries and CodeGraph inspection"));
+        }
+        Some(crate::worktree::Family::verify(&cwd, owner)?.shared_database()?)
+    } else { None };
+    let _shared_selection = shared_database.as_ref().map(|path| crate::scope::select_space(Some(path.clone())));
+    let open_query = |path: &StorePath| {
+        if shared_read {
+            // This reader cannot migrate or create SQLite sidecars.
+            Store::open_worktree_snapshot(&path.path)
+        } else {
+            Store::open_for_read(scope_name(path.scope), &path.path)
+        }
+    };
+
+    if !shared_read && !matches!(
         &cli.command,
         Command::Serve { .. }
             | Command::Server { .. }
@@ -24,6 +46,7 @@ fn run(mut cli: Cli) -> Result<Value> {
             | Command::Recovery { .. }
             | Command::Config { command:ConfigCommand::Team {..} | ConfigCommand::Delegate {..} | ConfigCommand::Server {..} }
             | Command::Init { .. }
+            | Command::Worktree { .. }
             | Command::Work { .. }
             | Command::WorkRun { .. }
             | Command::Storage { .. }
@@ -61,7 +84,7 @@ fn run(mut cli: Cli) -> Result<Value> {
             }
         }
     }
-    match cli.command {
+    let mut result = match cli.command {
         Command::VersionMatrix {manifest,gitea,authenticated,receipt_index} => {
             changeset::reject_selector(selected_changeset.as_deref(), "version-matrix")?;
             if cli.scope != Scope::Project {
@@ -99,6 +122,12 @@ fn run(mut cli: Cli) -> Result<Value> {
                     Store::open_read_only("project", &path.path)?.ledger_list(limit, offset)
                 }
             }
+        }
+        Command::Worktree { command: WorktreeCommand::Preflight { target, offset, limit } } => {
+            changeset::reject_selector(selected_changeset.as_deref(), "worktree preflight")?;
+            validate_limit(limit)?;
+            validate_offset(offset)?;
+            crate::worktree::preflight(&cwd, &target, cli.shared_wiki.as_deref(), offset, limit)
         }
         Command::Cloud { server, command } => {
             let space=cli.selected_space.as_deref().ok_or_else(||AppError::new("space_required","cloud requires --space SPACE_ID"))?;
@@ -245,7 +274,7 @@ fn run(mut cli: Cli) -> Result<Value> {
             ensure_scope_supported(cli.scope, false, "storage")?;
             let store = init_store_path(cli.scope, &cwd)?;
             let checkout = if cli.scope == Scope::Project {
-                crate::scope::checkout_store(&cwd, true)?.map(|path| StorePath::new(Scope::Project, path))
+                Some(crate::scope::code_store(&cwd)?)
             } else { None };
             crate::storage::sample(&store, checkout.as_ref(), since.as_deref())
         }
@@ -272,7 +301,11 @@ fn run(mut cli: Cli) -> Result<Value> {
         Command::Cg { command, require_fresh, require_complete, files } => {
             changeset::reject_selector(selected_changeset.as_deref(), "cg")?;
             ensure_scope_supported(cli.scope, false, "cg")?;
-            let store_path = init_store_path(cli.scope, &cwd)?;
+            let store_path = if cli.scope == Scope::Project {
+                crate::scope::code_store(&cwd)?
+            } else {
+                init_store_path(cli.scope, &cwd)?
+            };
             let relation = matches!(&command, CgCommand::Run(args) if args.first().and_then(|v| v.to_str()).is_some_and(codegraph::relationship_query));
             let inspect = matches!(&command, CgCommand::Inspect);
             let health = if require_complete || require_fresh || !files.is_empty() || relation || inspect {
@@ -283,7 +316,7 @@ fn run(mut cli: Cli) -> Result<Value> {
             } else { None };
             match command {
                 CgCommand::Configure { executable, bundled: _ } => codegraph::configure(&store_path, executable.as_deref()),
-                CgCommand::Tools => crate::mcp::codegraph_tools(store_path.path.parent().unwrap().parent().unwrap()),
+                CgCommand::Tools => crate::mcp::codegraph_tools(store_path.checkout()),
                 CgCommand::Inspect if health.as_ref().is_some_and(|h| h["state"] != "ready") =>
                     codegraph::status_at(&store_path, &cwd, health),
                 CgCommand::Inspect => codegraph::run(&store_path, &[OsString::from("status")]),
@@ -548,8 +581,7 @@ fn run(mut cli: Cli) -> Result<Value> {
                     }))
                 }
                 SourceCommand::List { limit, offset } => {
-                    let store =
-                        Store::open_for_read(scope_name(store_path.scope), &store_path.path)?;
+                    let store = open_query(&store_path)?;
                     validate_limit(limit)?;
                     validate_offset(offset)?;
                     to_json(store.source_list(limit, offset)?)
@@ -657,8 +689,7 @@ fn run(mut cli: Cli) -> Result<Value> {
                     offset_chars,
                     max_chars,
                 } => {
-                    let store =
-                        Store::open_for_read(scope_name(store_path.scope), &store_path.path)?;
+                    let store = open_query(&store_path)?;
                     validate_offset(offset_chars)?;
                     if max_chars == Some(0) {
                         return Err(AppError::new(
@@ -669,8 +700,7 @@ fn run(mut cli: Cli) -> Result<Value> {
                     to_json(store.source_show(id, offset_chars, max_chars)?)
                 }
                 SourceCommand::Refs { id, limit, offset } => {
-                    let store =
-                        Store::open_for_read(scope_name(store_path.scope), &store_path.path)?;
+                    let store = open_query(&store_path)?;
                     validate_limit(limit)?;
                     validate_offset(offset)?;
                     to_json(store.source_refs(id, limit, offset)?)
@@ -723,20 +753,17 @@ fn run(mut cli: Cli) -> Result<Value> {
                     to_json(response)
                 }
                 PageCommand::List { limit, offset } => {
-                    let store =
-                        Store::open_for_read(scope_name(store_path.scope), &store_path.path)?;
+                    let store = open_query(&store_path)?;
                     validate_limit(limit)?;
                     validate_offset(offset)?;
                     to_json(store.page_list(limit, offset)?)
                 }
                 PageCommand::Show { slug } => {
-                    let store =
-                        Store::open_for_read(scope_name(store_path.scope), &store_path.path)?;
+                    let store = open_query(&store_path)?;
                     to_json(store.page_show(&slug)?)
                 }
                 PageCommand::Links { slug } => {
-                    let store =
-                        Store::open_for_read(scope_name(store_path.scope), &store_path.path)?;
+                    let store = open_query(&store_path)?;
                     to_json(store.page_links(&slug)?)
                 }
                 PageCommand::Remove { slug } => {
@@ -1160,8 +1187,7 @@ fn run(mut cli: Cli) -> Result<Value> {
                     let paths = resolve_live_read_store_paths(cli.scope, &cwd, true)?;
                     let mut results = Vec::new();
                     for path in paths {
-                        let store =
-                            Store::open_for_read(scope_name(path.scope), &path.path)?;
+                        let store = open_query(&path)?;
                         results.extend(store.memory_recall(
                             &query,
                             since.as_deref(),
@@ -1177,8 +1203,7 @@ fn run(mut cli: Cli) -> Result<Value> {
                 MemoryCommand::Show { event_id } => {
                     ensure_scope_supported(cli.scope, false, "memory show")?;
                     let path = resolve_live_store_path(cli.scope, &cwd)?;
-                    Store::open_for_read(scope_name(path.scope), &path.path)?
-                        .memory_show(&event_id)
+                    open_query(&path)?.memory_show(&event_id)
                 }
                 MemoryCommand::Feedback {
                     event_id,
@@ -1196,7 +1221,7 @@ fn run(mut cli: Cli) -> Result<Value> {
                 MemoryCommand::Status => {
                     ensure_scope_supported(cli.scope, false, "memory status")?;
                     let path = resolve_live_store_path(cli.scope, &cwd)?;
-                    Store::open_for_read(scope_name(path.scope), &path.path)?.memory_status()
+                    open_query(&path)?.memory_status()
                 }
                 MemoryCommand::Maintain => {
                     ensure_scope_supported(cli.scope, false, "memory maintain")?;
@@ -1834,9 +1859,7 @@ fn run(mut cli: Cli) -> Result<Value> {
             } else {
                 paths
                     .into_iter()
-                    .map(|store_path| {
-                        Store::open_for_read(scope_name(store_path.scope), &store_path.path)
-                    })
+                    .map(|store_path| open_query(&store_path))
                     .collect::<Result<Vec<_>>>()?
             };
             let mut results = Vec::new();
@@ -1864,7 +1887,7 @@ fn run(mut cli: Cli) -> Result<Value> {
             ensure_scope_supported(cli.scope, false, "span")?;
             let store_path =
                 resolve_effective_store_path(cli.scope, &cwd, selected_changeset.as_deref())?;
-            let store = Store::open_for_read(scope_name(store_path.scope), &store_path.path)?;
+            let store = open_query(&store_path)?;
             match command {
                 SpanCommand::Get { identifier } => {
                     require_text("identifier", &identifier)?;
@@ -1899,7 +1922,7 @@ fn run(mut cli: Cli) -> Result<Value> {
                 resolve_effective_read_store_paths(cli.scope, &cwd, selected_changeset.as_deref())?;
             let mut stores = Vec::new();
             for store_path in paths {
-                let store = Store::open_for_read(scope_name(store_path.scope), &store_path.path)?;
+                let store = open_query(&store_path)?;
                 stores.push(store.context_store(limit)?);
             }
             Ok(json!({"stores": stores}))
@@ -1943,7 +1966,18 @@ fn run(mut cli: Cli) -> Result<Value> {
             let store = Store::open_for_read(scope_name(store_path.scope), &store_path.path)?;
             to_json(store.log(limit)?)
         }
+    }?;
+    if let Some(database) = shared_database && result.is_object() {
+        if let Some(project) = result.get_mut("project").filter(|v| v.is_object()) {
+            project["wiki_selection"] = json!("explicit_shared_read_only");
+            project["wiki_owner_head"] = json!(crate::agent::worktree_head(database.parent().and_then(std::path::Path::parent)));
+            project["memory_access"]["write"] = json!("unavailable");
+            project["memory_access"]["basis"] = json!("explicit_read_only_binding");
+            project["remember_entrypoint"] = Value::Null;
+        }
+        result["wiki_binding"] = json!({"database": database, "access": "read_only"});
     }
+    Ok(result)
 }
 
 fn supports_space(command:&Command)->bool {

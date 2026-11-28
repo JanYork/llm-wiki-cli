@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 pub(crate) use spaces::{
-    bind_project, join_space, list_spaces, project_binding, selected_database, show_space,
+    bind_project, join_space, list_spaces, project_binding, project_binding_within,
+    selected_database, show_space,
 };
 use std::{
     fs,

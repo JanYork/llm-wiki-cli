@@ -1,3 +1,19 @@
+fn supports_shared_read(command: &Command) -> bool {
+    if let Command::Cg { command: CgCommand::Run(args), .. } = command {
+        return args.first().and_then(|name| name.to_str()).is_some_and(codegraph::is_index_query);
+    }
+    matches!(
+        command,
+        Command::Doctor { .. } | Command::Search { record: false, .. }
+            | Command::Context { .. }
+            | Command::Span { .. }
+            | Command::Source { command: SourceCommand::Show { .. } | SourceCommand::List { .. } | SourceCommand::Refs { .. } }
+            | Command::Page { command: PageCommand::Show { .. } | PageCommand::List { .. } | PageCommand::Links { .. } }
+            | Command::Memory { command: MemoryCommand::Show { .. } | MemoryCommand::Recall { .. } | MemoryCommand::Status }
+            | Command::Cg { command: CgCommand::Status | CgCommand::Inspect | CgCommand::Check { .. }, .. }
+    )
+}
+
 fn resolve_effective_store_path(
     scope: Scope,
     cwd: &Path,
