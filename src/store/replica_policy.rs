@@ -1,3 +1,17 @@
+// Shared by the trigger and the passive diagnostic. Only the trigger authorizes a write.
+fn current_replica_writer(
+    policy: &crate::team::lease::PolicyLease,
+    credential_hash: Option<&str>,
+    revision: i64,
+    now: u64,
+) -> bool {
+    credential_hash == Some(policy.credential_hash.as_str())
+        && policy.role != "viewer"
+        && policy.revision == revision
+        && now < policy.expires_at
+        && now.saturating_add(60) >= policy.issued_at
+}
+
 // Connection-local triggers cover normal Store writes, including cascades and imports.
 // Direct file edits remain untrusted: the server independently checks normalized deltas.
 fn install_replica_policy_guards(conn:&Connection)->Result<()> {
@@ -11,7 +25,7 @@ fn install_replica_policy_guards(conn:&Connection)->Result<()> {
         let kind:String=ctx.get(0)?;let key:String=ctx.get(1)?;let action:String=ctx.get(2)?;let revision:i64=ctx.get(3)?;
         let Some(policy)=policy.as_ref() else{return Ok(false);};
         let now=crate::team::lease::now().unwrap_or(u64::MAX);
-        if credential_hash.as_deref()!=Some(policy.credential_hash.as_str()) || policy.role=="viewer" || revision!=policy.revision || now>=policy.expires_at || now.saturating_add(60)<policy.issued_at {return Ok(false);}
+        if !current_replica_writer(policy, credential_hash.as_deref(), revision, now) {return Ok(false);}
         if action!="create" && matches!(kind.as_str(),"source"|"memory"|"source_revision") && policy.denials.iter().any(|rule|rule.action=="compact" && (rule.kind=="*" || rule.kind==kind) && (key.is_empty() || rule.key=="*" || rule.key==key)) {return Ok(false);}
         Ok(!policy.denials.iter().any(|rule|(rule.kind=="*" || rule.kind==kind) && (key.is_empty() || rule.key=="*" || rule.key==key) && (rule.action=="*" || rule.action==action)))
     })?;
@@ -137,4 +151,99 @@ impl Store {
         foreign_keys?;
         result
     }
+}
+
+impl Store {
+    /// Report local eligibility for a new remember event. Payload-dependent rules
+    /// and the server's eventual delta check remain authoritative at write time.
+    pub(crate) fn remember_access(&self, enabled: bool) -> Result<Value> {
+        let identity = self.identity()?;
+        let mut query = self.conn.prepare(
+            "SELECT key,value FROM meta WHERE key IN (
+                'replica_space','replica_role','replica_policy','replica_policy_key',
+                'replica_policy_blocked','replica_policy_revision','replica_server','team_epoch'
+            )",
+        )?;
+        let metadata = query
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
+        let mut access = if !enabled {
+            json!({"write":"denied","basis":"memory_disabled"})
+        } else if metadata.contains_key("replica_policy_blocked") {
+            json!({"write":"denied","basis":"replica_policy_blocked"})
+        } else if metadata
+            .get("replica_role")
+            .is_some_and(|role| role == "viewer")
+        {
+            json!({"write":"denied","basis":"replica_viewer"})
+        } else if let Some(raw) = metadata.get("replica_policy") {
+            signed_remember_eligibility(raw, &metadata)?
+        } else if !metadata.is_empty() {
+            json!({"write":"unknown","basis":"signed_replica_policy_missing"})
+        } else {
+            json!({"write":"unknown","basis":"local_write_not_probed"})
+        };
+        access["read"] = json!("readable");
+        access["read_basis"] = json!("validated_read_only_wiki_snapshot");
+        access["operation"] = json!("local_remember_create");
+        access["replica_role"] = json!(metadata.get("replica_role"));
+        access["store_revision"] = json!(identity.revision);
+        Ok(access)
+    }
+}
+
+fn signed_remember_eligibility(raw: &str, metadata: &BTreeMap<String, String>) -> Result<Value> {
+    let signed = serde_json::from_str::<crate::team::lease::SignedPolicy>(raw)
+        .map_err(|_| AppError::new("invalid_policy_signature", "invalid cached policy"));
+    let (policy, key) = match signed.and_then(|signed| Ok((signed.verify()?, signed.public_key))) {
+        Ok(pair) => pair,
+        Err(error) => {
+            return Ok(json!({"write":"denied","basis":"invalid_signed_policy",
+            "error":{"code":error.code,"message":error.message}}));
+        }
+    };
+    let get = |key: &str| metadata.get(key).map(String::as_str);
+    if get("replica_policy_key") != Some(key.as_str())
+        || get("replica_space") != Some(policy.space_id.as_str())
+        || get("team_epoch") != Some(policy.epoch.as_str())
+    {
+        return Ok(json!({"write":"unknown","basis":"policy_binding_unverified"}));
+    }
+    let Some(server) = get("replica_server") else {
+        return Ok(json!({"write":"unknown","basis":"principal_unverified"}));
+    };
+    let hash = match crate::replica::active_credential_hash(server) {
+        Ok(hash) => hash,
+        Err(error) => {
+            return Ok(json!({"write":"unknown","basis":"principal_unverified",
+            "error":{"code":error.code,"message":error.message}}));
+        }
+    };
+    let revision = get("replica_policy_revision")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(-1);
+    if !current_replica_writer(&policy, Some(&hash), revision, crate::team::lease::now()?) {
+        return Ok(
+            json!({"write":"denied","basis":"signed_lease_does_not_authorize_current_writer"}),
+        );
+    }
+    let mut relevant = policy
+        .denials
+        .iter()
+        .filter(|rule| matches!(rule.kind.as_str(), "*" | "memory" | "memory_audit"));
+    if relevant
+        .clone()
+        .any(|rule| rule.key == "*" && matches!(rule.action.as_str(), "create" | "*"))
+    {
+        return Ok(json!({"write":"denied","basis":"signed_policy_denies_create"}));
+    }
+    if relevant.any(|rule| matches!(rule.action.as_str(), "create" | "update" | "compact" | "*")) {
+        return Ok(json!({"write":"unknown","basis":"payload_dependent_policy"}));
+    }
+    Ok(
+        json!({"write":"eligible","basis":"current_local_signed_policy",
+        "subject":{"user_id":policy.user_id,"agent_id":policy.agent_id}}),
+    )
 }

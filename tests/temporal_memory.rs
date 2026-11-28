@@ -106,6 +106,145 @@ fn minimal_capsule(context: &str, request_id: Option<&str>) -> Value {
     value
 }
 
+#[test]
+fn replica_denial_keeps_original_error_and_authorized_retry_records_once() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use ed25519_dalek::{Signer, SigningKey};
+    use sha2::{Digest, Sha256};
+
+    let world = TestWorld::new();
+    let database = database_path(&world.ok(&["init"]));
+    let server = "https://replica.example.invalid";
+    let token = "authorized-fixture-session";
+    let user = "1".repeat(64);
+    let space = "2".repeat(64);
+    let epoch = "3".repeat(64);
+    let digest = |s: &str| {
+        Sha256::digest(s.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let payload = serde_json::json!({
+        "version":1,"credential_hash":digest(token),"user_id":user,"space_id":space,
+        "epoch":epoch,"revision":1,"issued_at":now,"expires_at":now+900,"role":"editor","denials":[]
+    })
+    .to_string();
+    let signer = SigningKey::from_bytes(&[9; 32]);
+    let public_key = STANDARD.encode(signer.verifying_key().to_bytes());
+    let signed = serde_json::json!({
+        "payload":payload, "public_key":public_key,
+        "signature":STANDARD.encode(signer.sign(payload.as_bytes()).to_bytes())
+    });
+    {
+        let db = Connection::open(&database).unwrap();
+        for (key, value) in [
+            ("replica_space", space),
+            ("team_epoch", epoch),
+            ("replica_server", server.to_owned()),
+            ("replica_role", "editor".to_owned()),
+            ("replica_policy_revision", "1".to_owned()),
+            ("replica_policy_key", public_key),
+            ("replica_policy", signed.to_string()),
+        ] {
+            db.execute(
+                "INSERT INTO meta(key,value) VALUES(?1,?2)",
+                rusqlite::params![key, value],
+            )
+            .unwrap();
+        }
+    }
+    let account = world.home.join(".lwc/team/accounts").join(digest(server));
+    fs::create_dir_all(&account).unwrap();
+    let select_session = |session: &str| {
+        fs::write(
+            account.join("credentials.json"),
+            serde_json::json!({
+                "server":server,"user_id":user,"access_token":session
+            })
+            .to_string(),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        world.ok(&["doctor"])["project"]["memory_access"]["write"],
+        "unknown"
+    );
+    select_session("unrelated-fixture-session");
+
+    let mut capsule = minimal_capsule("handoff", None);
+    capsule["evidence"] =
+        serde_json::json!([{"reference":"file:owner.md","excerpt":"private fixture excerpt"}]);
+    let raw = capsule.to_string();
+    let denied = world.err(&["remember", "--json", &raw]);
+    let error = &denied["error"];
+    assert_eq!(error["code"], "database_error");
+    assert_eq!(error["message"], "replica_permission_denied");
+    let receipt = &error["details"];
+    assert_eq!(
+        receipt["source_references"],
+        serde_json::json!(["file:owner.md"])
+    );
+    assert_eq!(receipt["capsule_sha256"], digest(&raw));
+    assert_eq!(receipt["input_source"], "inline");
+    world.write("capsule.json", &raw);
+    let file = world.err(&["remember", "--json", "@capsule.json"]);
+    assert_eq!(file["error"]["details"]["input_source"], "@capsule.json");
+    assert_eq!(
+        file["error"]["details"]["request_id"],
+        receipt["request_id"]
+    );
+    assert!(!denied.to_string().contains("private fixture excerpt"));
+    assert!(receipt["recovery"].is_string());
+    assert_eq!(world.err(&["remember", "--json", &raw]), denied);
+    let reformatted = serde_json::to_string_pretty(&capsule).unwrap();
+    assert_eq!(
+        world.err(&["remember", "--json", &reformatted])["error"]["details"]["request_id"],
+        receipt["request_id"]
+    );
+    capsule["request_id"] = serde_json::json!("caller-id");
+    assert_eq!(
+        world.err(&["remember", "--json", &capsule.to_string()])["error"]["details"]["request_id"],
+        "caller-id"
+    );
+    let event_count = || {
+        Connection::open(&database)
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM memory_events", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(event_count(), 0);
+    assert_eq!(
+        world.ok(&["doctor"])["project"]["memory_access"]["write"],
+        "denied"
+    );
+
+    select_session(token);
+    assert_eq!(
+        world.ok(&["doctor"])["project"]["memory_access"]["write"],
+        "eligible"
+    );
+    capsule["request_id"] = receipt["request_id"].clone();
+    assert!(capsule["request_id"].is_string());
+    let first = remember(&world, &capsule);
+    let second = remember(&world, &capsule);
+    assert_eq!(first["created"], true);
+    assert_eq!(second["created"], false);
+    assert_eq!(second["event"]["id"], first["event"]["id"]);
+    capsule["observed"] = serde_json::json!(["changed content"]);
+    assert_eq!(
+        world.err(&["remember", "--json", &capsule.to_string()])["error"]["code"],
+        "memory_request_conflict"
+    );
+    assert_eq!(event_count(), 1);
+}
+
 fn remember(world: &TestWorld, capsule: &Value) -> Value {
     let raw = serde_json::to_string(capsule).unwrap();
     world.ok(&["remember", "--json", &raw])

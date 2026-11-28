@@ -110,7 +110,7 @@ impl Drop for SpaceSelection {
 pub(crate) fn select_space(database: Option<PathBuf>) -> SpaceSelection {
     SpaceSelection(SELECTED_SPACE.with(|selected| selected.replace(database)))
 }
-fn selected_space() -> Result<Option<PathBuf>> {
+pub(crate) fn selected_space() -> Result<Option<PathBuf>> {
     let selected = SELECTED_SPACE.with(|selected| selected.borrow().clone());
     if let Some(path) = &selected
         && !inspect_store_path(path, None)?
@@ -240,6 +240,10 @@ fn project_store(cwd: &Path, initialize: bool) -> Result<Option<PathBuf>> {
     if let Some(path) = selected_space()? {
         return Ok(Some(path));
     }
+    checkout_store(cwd, initialize)
+}
+
+pub(crate) fn checkout_store(cwd: &Path, initialize: bool) -> Result<Option<PathBuf>> {
     let configured = configured_project_paths(cwd)?;
     let (start, boundary, initialization_root) = match configured.as_ref() {
         Some((cwd, root)) => (cwd.as_path(), Some(root.as_path()), root.as_path()),

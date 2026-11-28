@@ -457,3 +457,78 @@ fn unknown_index_evidence_never_passes_freshness() {
         );
     }
 }
+
+#[test]
+fn doctor_distinguishes_root_external_and_nested_worktree_versions() {
+    let mut w = World::new();
+    let main = w.project.canonicalize().unwrap();
+    let nested = main.join(".worktrees/nested");
+    let external = w._root.path().canonicalize().unwrap().join("external");
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(dir)
+            .args([
+                "-c",
+                "user.name=fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    git(&main, &["init", "-q"]);
+    git(&main, &["commit", "--allow-empty", "-qm", "main"]);
+    git(
+        &main,
+        &["worktree", "add", "--detach", nested.to_str().unwrap()],
+    );
+    git(
+        &main,
+        &["worktree", "add", "--detach", external.to_str().unwrap()],
+    );
+    git(&nested, &["commit", "--allow-empty", "-qm", "nested"]);
+    w.init();
+    let owner = w.ok(&["doctor"]);
+    assert_eq!(owner["project"]["git_matches_cg_checkout_head"], true);
+    assert_eq!(owner["project"]["memory_access"]["read"], "readable");
+    assert_eq!(owner["project"]["memory_access"]["write"], "unknown");
+
+    w.project = nested.clone();
+    let report = w.ok(&["doctor", "--verbose"]);
+    let project = &report["project"];
+    assert_eq!(project["wiki_selection"], "ancestor_checkout");
+    assert_eq!(project["wiki_database"], owner["project"]["wiki_database"]);
+    assert_eq!(project["cg_index"], owner["project"]["cg_index"]);
+    assert_eq!(project["cg_root"], owner["project"]["cg_root"]);
+    assert_eq!(
+        project["git_root"],
+        git(&nested, &["rev-parse", "--show-toplevel"])
+    );
+    assert_eq!(project["git_head"], git(&nested, &["rev-parse", "HEAD"]));
+    assert_eq!(
+        project["cg_checkout_head"],
+        git(&main, &["rev-parse", "HEAD"])
+    );
+    assert_eq!(project["git_matches_cg_checkout_head"], false);
+    assert!(!nested.join(".lwc").exists());
+
+    w.project = external.clone();
+    let report = w.ok(&["doctor"]);
+    assert_eq!(report["project"]["wiki_selection"], "uninitialized");
+    assert_eq!(report["project"]["memory_access"]["read"], "unavailable");
+    assert_ne!(report["project"]["cg_index"], owner["project"]["cg_index"]);
+    assert_eq!(
+        report["project"]["shell_git_common_dir"],
+        owner["project"]["shell_git_common_dir"]
+    );
+    assert!(!external.join(".lwc").exists());
+}

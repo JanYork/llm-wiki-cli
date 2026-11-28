@@ -204,6 +204,43 @@ pub fn parse_memory_capsule(raw: &str) -> Result<MemoryEventInput> {
     Ok(input)
 }
 
+/// Enrich only a refused write. Parsing again on this error path preserves the
+/// submitted identity across failures before and after timestamp normalization.
+pub(crate) fn remember_denial_receipt(
+    mut error: AppError,
+    database: &Path,
+    raw: &str,
+    input_source: &str,
+) -> AppError {
+    if !(matches!(
+        error.code,
+        "replica_permission_denied" | "space_read_only" | "invalid_policy_signature"
+    ) || error.code == "database_error" && error.message == "replica_permission_denied")
+    {
+        return error;
+    }
+    let Ok(input) = parse_memory_capsule(raw) else {
+        return error;
+    };
+    let digest = hash_content(raw);
+    let request_id = match input.request_id.as_ref() {
+        Some(id) => id.clone(),
+        None => match memory_fingerprint(&input) {
+            Ok(fingerprint) => format!("remember-{fingerprint}"),
+            Err(_) => format!("remember-{digest}"),
+        },
+    };
+    let mut receipt = json!({
+        "request_id":request_id, "database":database, "capsule_sha256":digest, "input_source":input_source,
+        "source_references":input.evidence.iter().map(|e| &e.reference).collect::<Vec<_>>(),
+        "recovery":"After the principal has permission on this same store, submit the original capsule with this request_id using lwc remember. Reuse the ID for every retry."
+    });
+    if let Some(details) = error.details.take() {
+        receipt["original_details"] = details;
+    }
+    error.with_details(receipt)
+}
+
 impl MemoryEventInput {
     fn normalize(&mut self) -> Result<()> {
         normalize_required_memory_text("type", &mut self.event_type)?;

@@ -1084,7 +1084,18 @@ fn run(mut cli: Cli) -> Result<Value> {
             let store_path = resolve_live_store_path(cli.scope, &cwd)?;
             let raw = read_memory_json(&store_path, &cwd, &json)?;
             let input = store::parse_memory_capsule(&raw)?;
-            Store::open(scope_name(store_path.scope), &store_path.path)?.remember(input)
+            Store::open(scope_name(store_path.scope), &store_path.path)
+                .and_then(|mut store| store.remember(input))
+                .map_err(|error| {
+                    let source = if json.starts_with('@') {
+                        json.as_str()
+                    } else if json == "-" {
+                        "stdin"
+                    } else {
+                        "inline"
+                    };
+                    store::remember_denial_receipt(error, &store_path.path, &raw, source)
+                })
         }
         Command::Memory { command } => {
             changeset::reject_selector(selected_changeset.as_deref(), "memory")?;
@@ -1890,7 +1901,7 @@ fn run(mut cli: Cli) -> Result<Value> {
 
 fn supports_space(command:&Command)->bool {
     matches!(command,
-            Command::Discussion {..} | Command::View {..} | Command::Changeset {..} | Command::Work {..} |
+            Command::Doctor {..} | Command::Discussion {..} | Command::View {..} | Command::Changeset {..} | Command::Work {..} |
             Command::Schema {..} | Command::Purpose {..} | Command::Source {..} |
             Command::Page {..} | Command::Tag {..} | Command::Todo {..} | Command::Plan {..} |
             Command::Compress {..} | Command::Merge {..} | Command::Load {..} | Command::Ingest {..} |

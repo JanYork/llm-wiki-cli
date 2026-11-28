@@ -250,6 +250,7 @@ fn call_tool(
         params["arguments"]["scope"] = json!("project");
     }
     let _selection = crate::scope::select_space(Some(database));
+    let passive_doctor = name == "lwc_inspect" && params["arguments"]["kind"] == "doctor";
     let mut buffer = Vec::new();
     call_tool_dispatch(&mut buffer, id, Some(&params), workspace, codegraph)?;
     let mut response: Value = serde_json::from_slice(&buffer).map_err(io::Error::other)?;
@@ -263,7 +264,8 @@ fn call_tool(
             content.push(json!({"type":"text","text":json!({"signals":[signal]}).to_string()}));
         }
     }
-    if let Err(error) = crate::replica::start_worker(space)
+    if !passive_doctor
+        && let Err(error) = crate::replica::start_worker(space)
         && let Some(content) = response["result"]["content"].as_array_mut()
     {
         content.push(
@@ -495,8 +497,6 @@ fn call_tool_dispatch(
                         let mut result =
                             crate::agent::doctor_explicit(&project, args.context.as_deref())?;
                         result["mcp_workspace"] = json!(workspace);
-                        result["access"]["observed_entry"] = json!("lwc_inspect");
-                        result["access"]["native_tool_visibility"] = json!("lwc_inspect observed");
                         Ok(result)
                     }
                     _ => Err(AppError::new(

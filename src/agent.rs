@@ -15,6 +15,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod doctor;
+pub(crate) use doctor::{doctor, doctor_explicit};
 mod identity;
 mod install;
 mod intent;
@@ -716,13 +718,14 @@ fn readiness_until(
 ) -> Result<Value> {
     ensure_hook_deadline(deadline)?;
     let store = init_store_path(Scope::Project, cwd)?;
-    readiness_for_store(deadline, context, &store)
+    readiness_for_store(deadline, context, &store, None)
 }
 
 fn readiness_for_store(
     deadline: Option<Instant>,
     context: Option<&identity::AgentExecutionContext>,
     store: &StorePath,
+    doctor_graph: Option<&Value>,
 ) -> Result<Value> {
     let wiki_initialized = store.path.is_file();
     let graph = config::resolve_graph("project", &store.path)?;
@@ -733,14 +736,19 @@ fn readiness_for_store(
     } else if !wiki_initialized {
         json!({"status": "missing-wiki", "documents": 0})
     } else {
-        match deadline {
+        let passive_deadline =
+            deadline.or_else(|| doctor_graph.map(|_| Instant::now() + HOOK_WALL_BUDGET));
+        match passive_deadline {
             Some(deadline) => crate::external_graph::hook_status("project", &store.path, deadline),
             None => crate::external_graph::status("project", &store.path),
         }
         .unwrap_or_else(|error| json!({"status": "error", "error_code": error.code}))
     };
     let document_graph_ready = document_graph_projection["status"] == "ready";
-    let code_graph = codegraph::status(store)?;
+    let code_graph = match doctor_graph {
+        Some(graph) => graph.clone(),
+        None => codegraph::status(store)?,
+    };
     ensure_hook_deadline(deadline)?;
     let code_graph_runtime_installed = code_graph["installed"].as_bool().unwrap_or(false);
     let code_graph_initialized = code_graph["initialized"].as_bool().unwrap_or(false);
@@ -1481,71 +1489,6 @@ fn scope_name(scope: Scope) -> &'static str {
 
 fn scope_priority(scope: &str) -> u8 {
     if scope == "project" { 0 } else { 1 }
-}
-
-pub(crate) fn doctor(cwd: &Path, context: Option<&str>, verbose: bool) -> Result<Value> {
-    let store = init_store_path(Scope::Project, cwd)?;
-    doctor_for_store(cwd, context, verbose, &store)
-}
-
-pub(crate) fn doctor_explicit(project: &Path, context: Option<&str>) -> Result<Value> {
-    let store = crate::scope::explicit_project_store(project)?;
-    doctor_for_store(project, context, true, &store)
-}
-
-fn doctor_for_store(
-    cwd: &Path,
-    context: Option<&str>,
-    verbose: bool,
-    store: &StorePath,
-) -> Result<Value> {
-    let mut value = readiness_for_store(None, None, store)?;
-    value["access"] = json!({
-        "observed_entry": "cli",
-        "native_tool_visibility": "unknown",
-        "cli_entry": "lwc doctor --verbose",
-        "inspect_client_configuration": "lwc agent status --target auto --location global",
-        "lwc_memory_store": store.path,
-        "client_file_memory": "managed separately by the client"
-    });
-    let checkout = store.path.parent().unwrap().parent().unwrap();
-    let git = |args: &[&str]| -> Option<String> {
-        let output = std::process::Command::new("git")
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .env_remove("GIT_COMMON_DIR")
-            .arg("-C")
-            .arg(checkout)
-            .args(args)
-            .output()
-            .ok()?;
-        output
-            .status
-            .success()
-            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-    };
-    value["project"] = json!({
-        "shell_root": cwd, "checkout": checkout, "wiki_database": store.path,
-        "git_common_dir": git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]),
-        "head": git(&["rev-parse", "HEAD"]),
-        "working_tree": git(&["status", "--porcelain=v1", "--untracked-files=normal"]),
-        "authorization": "current_workspace_only"
-    });
-    value["code_graph"] = codegraph::status(store)?;
-    value["agent_context"] = json!({"status":"unbound"});
-    if let Some(context) = context {
-        if store.path.is_file() {
-            value["plan"] = Store::open_for_read("project", &store.path)?.tracked_plan(context)?;
-        }
-        value["agent_context"] = json!({"status":"explicit_context", "context_id":context});
-    }
-    Ok(if verbose {
-        value
-    } else {
-        compact_readiness(&value)
-    })
 }
 
 /// Keep recovery ownership and actionable state, omit repetitive setup recipes.

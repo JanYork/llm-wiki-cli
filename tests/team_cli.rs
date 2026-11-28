@@ -539,6 +539,10 @@ fn team_server_bootstrap_and_http_boundaries() {
             let bound=project_run(&["space","bind",import_id,"--import-project"]);assert_eq!(bound["bound"],true,"{bound}");
             assert_eq!(project_run(&["page","show","original"])["page"]["body"],"Existing local knowledge");
             assert!(import_project.join(".lwc/wiki.db").is_file());
+            let bound_doctor=project_run(&["doctor"]);
+            assert_eq!(bound_doctor["project"]["wiki_selection"],"joined_space");
+            assert_eq!(bound_doctor["project"]["wiki_database"],cli(&["space","show",import_id])["database"]);
+            assert_eq!(bound_doctor["project"]["cg_root"],import_project.canonicalize().unwrap().to_string_lossy().as_ref());
             {
                 use std::io::Write;
                 let mut process=Command::new(env!("CARGO_BIN_EXE_lwc")).current_dir(&import_project).env("HOME",&home).env("USERPROFILE",&home).env_remove("LWC_PROJECT_ROOT").args(["serve","--mcp","--path"]).arg(&import_project).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
@@ -546,11 +550,15 @@ fn team_server_bootstrap_and_http_boundaries() {
                 for (id,args) in [(1,json!(["page","put","mcp-write","--title","MCP","--file","note.md","--provenance","agent-observed"])),(2,json!(["page","show","mcp-write"])),(3,json!(["config","show"]))] {
                     writeln!(input,"{}",json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"lwc_core","arguments":{"projectPath":import_project,"args":args}}})).unwrap();
                 }
+                writeln!(input,"{}",json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"lwc_inspect","arguments":{"projectPath":import_project,"kind":"doctor"}}})).unwrap();
                 drop(input);let output=process.wait_with_output().unwrap();assert!(output.status.success());
                 let responses=String::from_utf8(output.stdout).unwrap().lines().map(|line|serde_json::from_str::<Value>(line).unwrap()).collect::<Vec<_>>();
                 assert_ne!(responses[0]["result"]["isError"],true,"{}",responses[0]);
                 assert_eq!(responses[1]["result"]["structuredContent"]["page"]["body"],"Existing local knowledge");
                 assert_eq!(responses[2]["result"]["isError"],true);
+                let diagnosis=&responses[3]["result"]["structuredContent"]["project"];
+                assert_eq!(diagnosis["wiki_database"],bound_doctor["project"]["wiki_database"]);
+                assert_eq!(diagnosis["cg_root"],bound_doctor["project"]["cg_root"]);
             }
 
             cli(&["space","sync",import_id]);
