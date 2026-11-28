@@ -187,6 +187,8 @@ enum Command {
         /// Authorized public B1 metadata projection, keyed by immutable receipt reference.
         #[arg(long)] receipt_index: Option<PathBuf>,
     },
+    /// Record cross-role work orders, external facts and replay positions.
+    Ledger { #[command(subcommand)] command: LedgerCommand },
     /// Join and inspect local-first shared spaces.
     Space { #[command(subcommand)] command: SpaceCommand },
     /// Read cloud memory without creating a local replica.
@@ -560,6 +562,38 @@ counts and total describe all issues in the complete Wiki; blocking_total counts
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
+}
+
+#[derive(Subcommand)]
+enum LedgerCommand {
+    /// Append one identified fact from inline JSON, @project-file or stdin (-).
+    #[command(after_help = r#"Example:
+  lwc ledger apply --json '{"event_id":"B-1","issue_id":"C30","stream":"B","after":0,"position":1,"at":"2026-01-01T09:00:00Z","source":"controller","source_ref":"thread/123","fact":{"kind":"opened","owner":"executor","report_to":"B"}}'
+
+Fact sources:
+  controller      opened, reassigned (owner, report_to; at is the effective time)
+  t3              queued, delivered
+  recipient       taken, executed (actor must be the effective owner)
+  git             merged (repo, target_ref; source_ref is the full commit ID)
+  deployment      deployed
+  business_test   tested
+  acceptance      accepted
+
+The last three require a receipt_ref from 'lwc receipt record' for the same issue,
+verified with kind deployment, business_test or acceptance respectively.
+Deployment and acceptance require a positive result (pass, passed, success,
+succeeded, deployed or accepted as appropriate, or a full acceptance score).
+Use the original event_id and payload to retry. Resume after the persisted_cursor
+from 'lwc ledger cursor STREAM'. Positions may be sparse."#)]
+    Apply { #[arg(long)] json: String },
+    /// Record how far the consumer has read from an external stream.
+    Observe { stream: String, position: i64 },
+    /// Read the observed and committed positions for a stream.
+    Cursor { stream: String },
+    /// Read one work order, its effective routing and the underlying fact references.
+    Show { issue_id: String, #[arg(long)] at: Option<chrono::DateTime<chrono::Utc>> },
+    /// List distinct work order IDs in the selected project.
+    List { #[arg(long,default_value_t=50)] limit: usize, #[arg(long,default_value_t=0)] offset: usize },
 }
 
 #[derive(Subcommand)]

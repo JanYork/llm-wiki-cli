@@ -27,4 +27,5 @@ include!("tests.rs");
 
 include!("discussion.rs");
 
+pub(crate) mod ledger;
 pub(crate) mod receipt;

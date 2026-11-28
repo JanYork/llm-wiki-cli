@@ -295,6 +295,14 @@ fn team_server_bootstrap_and_http_boundaries() {
             assert!(same_home.status.success(),"{}",String::from_utf8_lossy(&same_home.stderr));
             let isolated:Value=serde_json::from_slice(&same_home.stdout).unwrap();
             assert_ne!(isolated["database"],joined["database"]);
+            let ledger_denied=delegated_run(&["--space",space_id,"ledger","observe","viewer-stream","21154"]);
+            assert!(!ledger_denied.status.success());
+            assert!(String::from_utf8_lossy(&ledger_denied.stderr).contains("replica_permission_denied"));
+            let ledger_read=delegated_run(&["--space",space_id,"ledger","cursor","viewer-stream"]);
+            assert!(ledger_read.status.success(),"{}",String::from_utf8_lossy(&ledger_read.stderr));
+            let cursor:Value=serde_json::from_slice(&ledger_read.stdout).unwrap();
+            assert_eq!(cursor["read_cursor"],0);
+            assert_eq!(cursor["persisted_cursor"],0);
             assert_eq!(cli(&["space","show",space_id])["replica"]["role"],"manager");
             assert_eq!(client.post(format!("{origin}/api/spaces/{space_id}/push")).bearer_auth(delegated_token).json(&json!({"protocol":"lwc-team-sync/1","share_schema":1,"server_epoch":read_only["head"]["server_epoch"],"expected_head":1,"replica_id":"8".repeat(64),"batch_id":"8".repeat(64),"artifact_id":"8".repeat(64),"payload_digest":"8".repeat(64)})).send().await.unwrap().status(),403);
 

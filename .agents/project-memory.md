@@ -19,6 +19,7 @@ LWC is an Agent-first Rust CLI that compiles curated documents into a persistent
 - `README.md` and its locale mirrors: product positioning, visual capability overview, basic installation, SEO entry points, and links to complete documentation; detailed commands deliberately live in the public Wiki.
 - Public GitHub Wiki: complete user guides, architecture, workflows, configuration, command reference, and troubleshooting in English and Simplified Chinese.
 - [Versioned evidence receipts](../docs/evidence-receipts.md) documents the approved metadata envelope, immutable reference contract, replica permissions, scoped retrieval and short handoff.
+- [Cross-role issue ledger](../docs/role-issue-ledger.md) documents effective assignments, fact authorities, immutable receipt links and cursor-based replay.
 - `docs/agent-workflow.md`: authoritative trust boundary, ingest, changesets, retrieval, maintenance, recovery, and projection contract.
 - `SECURITY.md`: disclosure and local knowledge/sidecar security boundary.
 - `CONTRIBUTING.md`: local checks, PR expectations, and release-tag rules.

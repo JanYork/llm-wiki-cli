@@ -42,6 +42,7 @@ fn run(mut cli: Cli) -> Result<Value> {
             | Command::Plan { .. }
             | Command::Receipt { .. }
             | Command::Discussion { .. }
+            | Command::Ledger { .. }
             | Command::Compress { .. }
             | Command::Decompress { .. }
             | Command::Merge { .. }
@@ -67,6 +68,37 @@ fn run(mut cli: Cli) -> Result<Value> {
                 return Err(AppError::new("invalid_scope", "version-matrix requires project scope"));
             }
             crate::version_matrix::inspect(&manifest, gitea.as_deref(), authenticated, receipt_index.as_deref())
+        }
+        Command::Ledger { command } => {
+            changeset::reject_selector(selected_changeset.as_deref(), "ledger")?;
+            if cli.scope != Scope::Project {
+                return Err(AppError::new("unsupported_scope", "ledger requires project scope"));
+            }
+            let path = resolve_live_store_path(cli.scope, &cwd)?;
+            project_root(&path)?;
+            let memory = config::resolve_memory("project", &path.path)?;
+            if memory.setting == config::MemorySetting::Disabled {
+                return Err(AppError::new("memory_disabled", "temporal memory is disabled for this scope"));
+            }
+            match command {
+                LedgerCommand::Apply { json } => {
+                    let raw = read_memory_json(&path, &cwd, &json)?;
+                    let event = serde_json::from_str(&raw)
+                        .map_err(|_| AppError::new("invalid_ledger_event", "expected a ledger event with known metadata fields"))?;
+                    Store::open("project", &path.path)?.ledger_apply(event, memory.max_bytes)
+                }
+                LedgerCommand::Observe { stream, position } =>
+                    Store::open("project", &path.path)?.ledger_observe(&stream, position, memory.max_bytes),
+                LedgerCommand::Cursor { stream } =>
+                    Store::open_read_only("project", &path.path)?.ledger_cursor(&stream),
+                LedgerCommand::Show { issue_id, at } =>
+                    Store::open_read_only("project", &path.path)?.ledger_show(&issue_id, at.unwrap_or_else(chrono::Utc::now)),
+                LedgerCommand::List { limit, offset } => {
+                    validate_limit(limit)?;
+                    validate_offset(offset)?;
+                    Store::open_read_only("project", &path.path)?.ledger_list(limit, offset)
+                }
+            }
         }
         Command::Cloud { server, command } => {
             let space=cli.selected_space.as_deref().ok_or_else(||AppError::new("space_required","cloud requires --space SPACE_ID"))?;
@@ -1914,7 +1946,7 @@ fn run(mut cli: Cli) -> Result<Value> {
 
 fn supports_space(command:&Command)->bool {
     matches!(command,
-            Command::Receipt {..} |
+            Command::Ledger {..} | Command::Receipt {..} | Command::VersionMatrix {..} |
             Command::Doctor {..} | Command::Storage {..} | Command::Discussion {..} | Command::View {..} | Command::Changeset {..} | Command::Work {..} |
             Command::Schema {..} | Command::Purpose {..} | Command::Source {..} |
             Command::Page {..} | Command::Tag {..} | Command::Todo {..} | Command::Plan {..} |

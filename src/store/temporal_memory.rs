@@ -246,6 +246,9 @@ impl MemoryEventInput {
         normalize_required_memory_text("type", &mut self.event_type)?;
         normalize_required_memory_text("context", &mut self.context)?;
         normalize_optional_memory_text("request_id", &mut self.request_id)?;
+        if ledger::reserved_memory(self) {
+            return Err(invalid_memory_capsule("use the ledger command for ledger events"));
+        }
         for (name, values) in [
             ("observed", &mut self.observed),
             ("decision", &mut self.decision),

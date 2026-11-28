@@ -1,7 +1,8 @@
 pub fn main() {
     let cli = Cli::parse();
     let passive = matches!(&cli.command,
-        Command::Doctor { .. } | Command::Storage { .. } |
+        Command::Doctor { .. } | Command::Storage { .. } | Command::VersionMatrix { .. } |
+        Command::Ledger { command: LedgerCommand::List { .. } | LedgerCommand::Show { .. } | LedgerCommand::Cursor { .. } } |
         Command::Agent { command: AgentCommand::Hook { .. } } |
         Command::Cloud { .. } | Command::Recovery { .. })
         || matches!(&cli.command, Command::Receipt { command } if !command.is_write());

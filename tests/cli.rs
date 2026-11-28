@@ -232,3 +232,6 @@ include!("cli/source_diff.rs");
 include!("cli/source_status.rs");
 include!("cli/remaining.rs");
 include!("cli/storage.rs");
+
+#[path = "cli/ledger.rs"]
+mod ledger;
