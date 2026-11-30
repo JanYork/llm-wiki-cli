@@ -45,7 +45,7 @@ Translated READMEs, package summaries, integration summaries, and copied Skill t
 
 ## Current durable execution
 
-- v0.20.0 publication (2026-11-28) shipped the multi-worktree engineering audit at tag `9075496`. See `docs/releases/v0.20.0-acceptance.md` and project Wiki `lwc-release-v0-20-0-acceptance` for six-platform results, public package checks, client coverage and the npm publication gap.
+- v0.20.0 publication (2026-11-28) shipped the multi-worktree engineering audit at tag `9075496`. npm publication and a fresh registry install on Pro completed on 2026-11-30. See `docs/releases/v0.20.0-acceptance.md` and project Wiki `lwc-release-v0-20-0-acceptance` for six-platform results, public package checks and client coverage.
 
 - v0.19.5 publication (2026-10-07): Plan `ad39e9506455f250e0a79c4cadee1116` owns completed release gates and channel readback. Immutable `5d17e97` passed formal six-platform/container CI; GitHub/npm/crates.io/Homebrew/GHCR, both Pages locales and public Wiki were read back. 27 assets/25 archive hashes passed. Pro public Cargo install and npm verified-asset installer both passed isolated memory write/read; ordinary Pro npm postinstall timed out downloading GitHub assets, retained as an explicit transport limitation. See `docs/releases/v0.19.5-acceptance.md` and Wiki `lwc-contributor-release-contract`. Production remains 0.19.4 until a separately requested upgrade.
 
