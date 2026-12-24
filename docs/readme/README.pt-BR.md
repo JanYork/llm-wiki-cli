@@ -12,6 +12,8 @@
   <a href="../../LICENSE"><img alt="Licença: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg"></a>
 </p>
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-janyork-llm-wiki-cli-9b8ffae1/badge.svg)](https://www.tensorblock.co/mcp/servers/github-janyork-llm-wiki-cli-9b8ffae1)
+
 <p align="center">
   <a href="../../README.md">English</a> · <a href="../../README.zh-CN.md">简体中文</a> ·
   <a href="README.ja.md">日本語</a> · <a href="README.es.md">Español</a> ·
